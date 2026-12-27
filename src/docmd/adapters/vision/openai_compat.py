@@ -14,9 +14,6 @@ from docmd.ports.vision import VisionClient
 
 logger = structlog.get_logger(__name__)
 
-#: Stop tokens guarding against unbounded "hallucination loops".
-_DEFAULT_STOP = ["", "```", "```", "```\n\nUser:"]
-
 
 class OpenAICompatVisionClient(VisionClient):
     """Talks to any OpenAI-compatible ``/chat/completions`` endpoint."""
@@ -37,7 +34,12 @@ class OpenAICompatVisionClient(VisionClient):
         self._model = settings.model
         self._temperature = temperature
         self._top_p = top_p
-        self._stop = stop if stop is not None else list(_DEFAULT_STOP)
+        # No stop tokens by default: the goal is to reproduce a whole page as
+        # Markdown, and pages (e.g. ISO 20022 specs) legitimately contain ```
+        # code fences, so a fence stop-sequence would truncate the output.
+        # (An empty-string stop sequence is also rejected by some servers —
+        # LM Studio returns a 400 for it.) Callers may opt in with a list.
+        self._stop = stop
         logger.info(
             "OpenAICompatVisionClient initialized",
             base_url=settings.base_url,
@@ -78,7 +80,7 @@ class OpenAICompatVisionClient(VisionClient):
                 temperature=self._temperature,
                 max_tokens=max_tokens,
                 top_p=self._top_p,
-                stop=self._stop,
+                stop=self._stop if self._stop else None,
             )
         except Exception as exc:  # noqa: BLE001 - per-page failure must not kill the run
             logger.error("Vision endpoint call failed", model=self._model, error=str(exc))
