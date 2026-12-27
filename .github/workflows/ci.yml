@@ -157,6 +157,18 @@ jobs:
           format: sarif
           output: trivy-image.sarif
 
+      # If the gate above failed, print the exact findings as a table so the
+      # specific CVE(s) are visible in the job log (the SARIF step only writes a
+      # file). Runs against the already-built image with the local DB that
+      # setup-trivy restored — no re-download. `|| true` keeps this diagnostic
+      # from changing the job's failure status (that is set by the gate above).
+      - name: Show Trivy findings (table)
+        if: failure()
+        run: |
+          trivy image document-to-markdown-pipeline:ci \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            -f table --no-progress || true
+
       - name: Publish image scan report
         if: always() && hashFiles('trivy-image.sarif') != ''
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
