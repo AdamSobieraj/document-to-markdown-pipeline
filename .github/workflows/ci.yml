@@ -3,8 +3,8 @@ name: CI
 # Production gate for document-to-markdown-pipeline:
 #   test       - lockfile check + frozen install (with dev extra) + syntax
 #                + import check + unit tests (tests/)
-#                (skrypty z data_preparation/testscript wymagają żywego S3 —
-#                nie są testami CI)
+#                (data_preparation/testscript scripts need a live S3 —
+#                they are not CI tests)
 #   security   - gitleaks (full git history), pip-audit (locked deps),
 #                Trivy filesystem scan (repo + uv.lock)
 #   docker     - Dockerfile build + Trivy image scan (HIGH/CRITICAL = fail)
@@ -39,11 +39,11 @@ jobs:
           python-version: "3.14"
           enable-cache: true
 
-      # Lockfile musi być zsynchronizowany z pyproject (Docker buduje z uv.lock).
+      # The lockfile must be in sync with pyproject (Docker builds from uv.lock).
       - name: Verify lockfile is in sync
         run: uv lock --check
 
-      # --extra dev wciąga pytest (testy jednostkowe) — reszta mrozi się z uv.lock.
+      # --extra dev pulls in pytest (unit tests) — the rest is frozen from uv.lock.
       - name: Install dependencies (frozen, with dev extra)
         run: uv sync --frozen --extra dev
 
@@ -59,7 +59,7 @@ jobs:
       - name: Import smoke test
         run: uv run python -c "import docmd.main; print('import OK')"
 
-      # testpaths=tests (pyproject) wyłącza skrypty ręczne ze scripts/.
+      # testpaths=tests (pyproject) excludes the manual scripts under scripts/.
       - name: Run unit tests
         run: uv run pytest -q
 
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # gitleaks skanuje pełną historię git
+          fetch-depth: 0  # gitleaks scans the full git history
 
       - name: Install gitleaks
         run: |
@@ -152,9 +152,11 @@ jobs:
 
   sonarqube:
     name: SonarQube analysis
-    # Conditional: only runs when the repo has a SONAR_HOST_URL variable and
-    # a SONAR_TOKEN secret configured.
-    if: vars.SONAR_HOST_URL != '' && secrets.SONAR_TOKEN != ''
+    # Conditional: runs only when the repo has a SONAR_HOST_URL variable set.
+    # The SONAR_TOKEN secret is also required for the scan to succeed, but the
+    # `secrets` context is not available in a job-level `if`, so the token is
+    # validated at scan time (a missing token fails the step, not the gate).
+    if: vars.SONAR_HOST_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

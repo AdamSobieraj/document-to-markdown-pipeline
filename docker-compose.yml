@@ -1,28 +1,28 @@
 services:
-  # --- LOKALNE S3: SILO (społecznościowy fork MinIO) ---
-  # Dlaczego nie minio/minio: oficjalny obraz usunięto z Docker Hub (09/2026), repo zarchiwizowane.
-  # Silo zachowuje interfejs MinIO: zmienne MINIO_*, health /minio/health/live, konsolę :9001.
-  #   - binarka serwera: `silo` (nie `minio`), klient w obrazie: `mcli`
-  #   - entrypoint: /usr/bin/docker-entrypoint.sh, domyślny CMD: silo
-  #     => `command` poniżej to same argi jak w MinIO (binarki NIE podajemy — entrypoint ją wzywa)
-  # OBRAZ TRZECIEJ STRONY (pgsty/silo) — przed produkcją zweryfikować źródło + mieć backup danych.
-  # Tag przypięty (bump przez Renovate/Dependabot, nie na oko). Pull-owalność + Entrypoint/Cmd/Env
-  # zweryfikowane z rejestru 2026-12-27; jest nowszy niż RELEASE.2026-11-12 z propozycji.
+  # --- LOCAL S3: SILO (community fork of MinIO) ---
+  # Why not minio/minio: the official image was removed from Docker Hub (09/2026) and the repo is archived.
+  # Silo keeps the MinIO interface: MINIO_* vars, /minio/health/live healthcheck, web console on :9001.
+  #   - server binary: `silo` (not `minio`); client in the image: `mcli`
+  #   - entrypoint: /usr/bin/docker-entrypoint.sh, default CMD: silo
+  #     => the `command` below uses the same args as MinIO (we do NOT name the binary — the entrypoint invokes it)
+  # THIRD-PARTY IMAGE (pgsty/silo) — vet the source + keep a data backup before any production use.
+  # Tag pinned (bump via Renovate/Dependabot, not by eye). Pull-ability + Entrypoint/Cmd/Env verified
+  # against the registry on 2026-12-27; newer than the RELEASE.2026-11-12 from the proposal.
   silo:
     image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
     container_name: local_s3
     ports:
       - "9000:9000"   # API S3  ->  S3_ENDPOINT=http://localhost:9000
-      - "9001:9001"   # konsola web (przeglądarka)
+      - "9001:9001"   # web console (browser)
     environment:
-      MINIO_ROOT_USER: minioadmin      # strona klienta: S3_AKID
-      MINIO_ROOT_PASSWORD: minioadmin  # strona klienta: S3_SK
+      MINIO_ROOT_USER: minioadmin      # client-side: S3_AKID
+      MINIO_ROOT_PASSWORD: minioadmin  # client-side: S3_SK
     command: server /data --console-address ":9001"
     volumes:
       - silo_data:/data
     restart: unless-stopped
     healthcheck:
-      # standard MinIO; jeśli obrazu nie ma `curl`, zmień na: ["CMD", "mcli", "ready"]
+      # MinIO standard; if the image lacks `curl`, use: ["CMD", "mcli", "ready"]
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 30s
       timeout: 10s

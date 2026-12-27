@@ -5,7 +5,7 @@ export ANTHROPIC_AUTH_TOKEN="lmstudio"
 export ANTHROPIC_API_KEY=""
 export ANTHROPIC_MODEL="local-model"
 
-# Rozmiar okna kontekstu - ustaw tyle samo (lub trochę mniej) co w LM Studio
+# Context window size - set the same (or slightly less) as in LM Studio
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW="240000"
 export CLAUDE_CODE_MAX_OUTPUT_TOKENS="32000"
 
