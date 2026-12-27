@@ -10,13 +10,20 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
-# The base image bundles the standard Python build tooling (pip, setuptools, wheel),
-# which carry Trivy-flagged CVEs (e.g. pip CVE-2026-8643; setuptools PackageIndex
-# path traversal). We manage dependencies with uv, so these are present only because
-# the base image ships them -- but we still upgrade them to patched releases so the
-# image does not carry known-vulnerable components. `pip>=26.1.2` pins the minimum
-# release fixing pip's CVE; setuptools/wheel take the latest patched release.
-RUN python3 -m pip install --upgrade --quiet "pip>=26.1.2" setuptools wheel
+# The base image ships the standard Python build tooling (pip, setuptools, wheel).
+# These are NOT project dependencies (none of the 69 packages in uv.lock, and no
+# runtime library imports setuptools/pkg_resources -- verified absent from the
+# resolved environment), so they are pure base-image baggage. They also carry the
+# Trivy-flagged CVEs (e.g. pip CVE-2026-8643, setuptools PackageIndex path
+# traversal) that fail the HIGH/CRITICAL image gate.
+#
+# We delete them rather than bump them: deletion is durable (it also closes any
+# FUTURE CVEs in these tools), whereas bumping is whack-a-mole. This is safe because
+# the project manages dependencies with uv, which is self-contained and does not call
+# out to pip/setuptools, and every dependency ships a prebuilt wheel (no build
+# isolation needed).
+RUN python3 -m pip uninstall -y setuptools wheel \
+    && python3 -m pip uninstall -y pip
 
 # Install local CA certificates (regenerate the bundle after the upgrade above)
 COPY root-ca.pem /usr/local/share/ca-certificates/localca.crt
