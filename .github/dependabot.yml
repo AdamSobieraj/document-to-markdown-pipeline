@@ -1,0 +1,31 @@
+# Weekly security/dependency updates. PRs are opened per ecosystem;
+# CI gates every PR the same way as any other (see workflows/ci.yml).
+version: 2
+updates:
+  # Python dependencies (uv-managed, strict-min versions pinned by policy)
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "python"
+
+  # GitHub Actions — actions are pinned by SHA; Dependabot updates the
+  # SHA *and* the trailing version comment.
+  - package-ecosystem: "github-actions"
+    directory: "/.github/workflows"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "github-actions"
+
+  # Base images in the Dockerfile (uv python slim base)
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "docker"

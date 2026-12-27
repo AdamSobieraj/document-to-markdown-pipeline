@@ -17,7 +17,7 @@ WORKDIR /app
 RUN groupadd -g 1000 app && useradd -m -s /bin/sh -u 1000 -g 1000 app
 
 # Prepare writable directories for the application user.
-RUN mkdir -p /home/app/.cache/uv && chown -R app:app /app /home/app
+RUN mkdir -p /home/app/.cache/uv /home/app/.cache/tiktoken && chown -R app:app /app /home/app
 
 USER app
 
@@ -66,8 +66,8 @@ RUN find /app/.venv -type d -name '__pycache__' -prune -exec rm -rf {} + || true
 ENV PATH="/app/.venv/bin:$PATH"
 # keep the project root importable without hard-coding a Python minor version
 ENV PYTHONPATH="/app"
-# set tiktoken cache directory
-ENV TIKTOKEN_CACHE_DIR=/app/buissnes_agent
+# tiktoken cache lives in the app user's cache directory (writable, non-root)
+ENV TIKTOKEN_CACHE_DIR=/home/app/.cache/tiktoken
 # Disable Python output buffering for proper stdio communication
 ENV PYTHONUNBUFFERED=1
 

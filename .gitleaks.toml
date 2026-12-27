@@ -1,0 +1,13 @@
+# Minimal pinned gitleaks ruleset.
+# Baseline allowlist is for reviewed false positives only — never disable globally.
+
+title = "docmd gitleaks config"
+
+[allow]
+paths = [
+  '.github/workflows/*',          # GHCR registry refs, no secrets
+  'tests/fixtures/*',             # sample payloads only
+]
+
+[extend]
+useDefault = true

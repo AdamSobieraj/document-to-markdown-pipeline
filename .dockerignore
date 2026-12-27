@@ -1,0 +1,19 @@
+# Test code and repo metadata must not ship in the image (CLAUDE.md:
+# "no test code in the image"), and sample inputs are large user data.
+.git
+.github
+tests
+inputs
+docs
+data_preparation
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+.venv
+.env
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov

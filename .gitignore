@@ -1,7 +1,28 @@
+# Secrets — never commit
 .env
+
+# Editors / tooling state
 .idea/*
-__pycache__
-.venv
-.agent
 .idea
+.agent
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+
+# Test / quality-tool caches
+.coverage
+.coverage.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+
+# Local data / scratch
 a2a-samples/
+inputs/**/tmp/

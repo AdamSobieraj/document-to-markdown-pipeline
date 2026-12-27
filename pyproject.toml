@@ -1,9 +1,9 @@
 [project]
 name = "document-to-markdown-pipeline"
 version = "0.1.0"
-description = "document to markdown pipeline"
+description = "Convert documents (PDF/DOCX/XLSX/PPTX/TXT) to Markdown + metadata, from S3/MinIO or local disk"
 readme = "README.md"
-requires-python = ">=3.14.2"
+requires-python = ">=3.14"
 dependencies = [
     "a2a-sdk>=1.0.0a0",
     "asyncio>=4.0.0",
@@ -27,23 +27,70 @@ dependencies = [
     "loadconfig>=0.2.1",
     "mcp[cli]>=1.26.0",
     "openpyxl>=3.1.5",
+    "openai>=1.40.0",
     "pandas>=3.0.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
     "pymupdf>=1.27.2.3",
     "pypdf>=6.6.2",
     "python-docx>=1.2.0",
     "python-dotenv>=1.2.1",
     "python-pptx>=1.0.2",
+    "PyYAML>=6.0.2",
     "qdrant-client>=1.16.2",
     "scipy>=1.17.0",
     "sse-starlette>=3.2.0",
+    "structlog>=24.4.0",
     "tiktoken>=0.12.0",
     "uvicorn>=0.40.0",
     "wikipedia>=1.4.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.10.0",
+    "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+docmd = "docmd.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=docmd --cov-report=term-missing --cov-fail-under=60"
+
 [tool.hatch.build.targets.wheel]
-packages = ["data_preparation"]
+packages = ["src/docmd"]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# ---------------------------------------------------------------------------
+# Quality gates
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "T20", "SIM", "C4"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*" = ["T20"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["docmd"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+mypy_path = "src"
+packages = ["docmd"]
+
+[[tool.mypy.overrides]]
+module = ["docx", "fitz", "pptx", "openpyxl", "yaml"]
+ignore_missing_imports = true
