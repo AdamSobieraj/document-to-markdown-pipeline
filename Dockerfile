@@ -10,11 +10,13 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
-# The base image bundles pip 25.3, which carries CVE-2026-8643 (path traversal in
-# wheel installation -> arbitrary file overwrite). We manage dependencies with uv,
-# so pip is only present because the base image ships it -- but we still upgrade it
-# to the patched release so the image does not carry a known-vulnerable component.
-RUN python3 -m pip install --upgrade "pip>=26.1.2" --quiet
+# The base image bundles the standard Python build tooling (pip, setuptools, wheel),
+# which carry Trivy-flagged CVEs (e.g. pip CVE-2026-8643; setuptools PackageIndex
+# path traversal). We manage dependencies with uv, so these are present only because
+# the base image ships them -- but we still upgrade them to patched releases so the
+# image does not carry known-vulnerable components. `pip>=26.1.2` pins the minimum
+# release fixing pip's CVE; setuptools/wheel take the latest patched release.
+RUN python3 -m pip install --upgrade --quiet "pip>=26.1.2" setuptools wheel
 
 # Install local CA certificates (regenerate the bundle after the upgrade above)
 COPY root-ca.pem /usr/local/share/ca-certificates/localca.crt
