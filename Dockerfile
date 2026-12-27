@@ -10,6 +10,12 @@ RUN apt-get update \
     && apt-get upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
+# The base image bundles pip 25.3, which carries CVE-2026-8643 (path traversal in
+# wheel installation -> arbitrary file overwrite). We manage dependencies with uv,
+# so pip is only present because the base image ships it -- but we still upgrade it
+# to the patched release so the image does not carry a known-vulnerable component.
+RUN python3 -m pip install --upgrade "pip>=26.1.2" --quiet
+
 # Install local CA certificates (regenerate the bundle after the upgrade above)
 COPY root-ca.pem /usr/local/share/ca-certificates/localca.crt
 RUN update-ca-certificates
