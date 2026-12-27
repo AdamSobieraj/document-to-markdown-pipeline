@@ -1,13 +1,27 @@
-# Minimal pinned gitleaks ruleset.
-# Baseline allowlist is for reviewed false positives only — never disable globally.
+# Pinned gitleaks ruleset.
+# Baselines are reviewed findings only — never disable a rule or an entire path
+# globally; each entry below is scoped to specific files/commits with a reason.
 
 title = "docmd gitleaks config"
 
-[allow]
+# Workflows carry GHCR image refs and fixture files carry sample payloads —
+# neither holds live credentials.
+[[allowlists]]
+description = "CI workflow GHCR refs and sample test fixtures contain no live secrets"
 paths = [
-  '.github/workflows/*',          # GHCR registry refs, no secrets
-  'tests/fixtures/*',             # sample payloads only
+  ".github/workflows/*",
+  "tests/fixtures/*",
 ]
+
+# Reviewed false positive: the very first commit stored the placeholder example
+# lf_sk_1234567890 (not a live credential) in .env.example. The value is frozen
+# in git history, so gitleaks keeps flagging it even though the current file is
+# clean. Scoped to that exact commit, file and finding — not a global disable.
+[[allowlists]]
+description = "Placeholder example value lf_sk_1234567890 in the first commit of .env.example; not a real secret"
+paths = [".env.example"]
+commits = ["98a6c910a3aa50e5ad74bd6b48c9fa33e076985b"]
+fingerprint = "98a6c910a3aa50e5ad74bd6b48c9fa33e076985b:.env.example:generic-api-key:57"
 
 [extend]
 useDefault = true

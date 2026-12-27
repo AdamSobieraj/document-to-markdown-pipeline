@@ -1,6 +1,16 @@
 # Use a Python image with uv pre-installed
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim
-# Install local CA certificates
+
+# Apply the latest Debian (bookworm) security patches into the base image.
+# The floating base tag is not rebuilt as quickly as Debian publishes security
+# releases, so a few OS packages can still carry a fixable HIGH/CRITICAL CVE.
+# The Trivy image gate fails on any fixable HIGH/CRITICAL (--ignore-unfixed only
+# skips CVEs with no bookworm fix), so we upgrade here to close that gap.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install local CA certificates (regenerate the bundle after the upgrade above)
 COPY root-ca.pem /usr/local/share/ca-certificates/localca.crt
 RUN update-ca-certificates
 
