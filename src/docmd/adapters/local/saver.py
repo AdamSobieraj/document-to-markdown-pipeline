@@ -12,28 +12,31 @@ logger = structlog.get_logger(__name__)
 
 
 class LocalDataSaver(BaseDataSaver):
-    """Saves markdown files to the local file system.
+    """Saves markdown + metadata into an explicit output directory.
 
-    Output is written to ``<base_directory>_markdown/`` mirroring the
-    source folder structure.
+    When ``source_directory`` is known, the folder structure under it is
+    mirrored into the output directory (``general/note.txt`` →
+    ``<out>/general/note.md``), matching the S3 saver's structure-preserving
+    convention. When it is not (e.g. an S3→local run), the file basename is
+    used so output still lands in the requested directory.
     """
 
-    def __init__(self, base_directory: str) -> None:
-        self.base_directory = os.path.abspath(base_directory)
-        self.markdown_directory = f"{self.base_directory}_markdown"
+    def __init__(self, output_directory: str, *, source_directory: str | None = None) -> None:
+        self.output_directory = os.path.abspath(output_directory)
+        self.source_directory = os.path.abspath(source_directory) if source_directory else None
 
-    def save_markdown(self, source_path: str, markdown_content: str) -> str:
-        """Saves markdown to ``<base>_markdown/<rel_path>.md``."""
-        markdown_path = self._build_markdown_path(source_path)
+    def save_markdown(self, source_key: str, markdown_content: str) -> str:
+        """Saves markdown to ``<out>/<name>.md``; returns the written path."""
+        markdown_path = self._build_markdown_path(source_key)
         os.makedirs(os.path.dirname(markdown_path), exist_ok=True)
         with open(markdown_path, "w", encoding="utf-8") as handle:
             handle.write(markdown_content)
         logger.info("Saved markdown to", path=markdown_path)
         return markdown_path
 
-    def save_metadata(self, source_path: str, metadata: dict[str, Any]) -> str:
+    def save_metadata(self, source_key: str, metadata: dict[str, Any]) -> str:
         """Saves metadata as ``<name>_metadata.json`` next to the markdown file."""
-        metadata_path = self._build_metadata_path(source_path)
+        metadata_path = self._build_metadata_path(source_key)
         os.makedirs(os.path.dirname(metadata_path), exist_ok=True)
         with open(metadata_path, "w", encoding="utf-8") as handle:
             json.dump(metadata, handle, indent=2, ensure_ascii=False)
@@ -44,12 +47,20 @@ class LocalDataSaver(BaseDataSaver):
         """Generates a ``file://`` URL for the markdown file."""
         return f"file://{markdown_path}"
 
-    def _build_markdown_path(self, source_path: str) -> str:
-        rel_path = os.path.relpath(source_path, self.base_directory)
-        base_name = os.path.splitext(rel_path)[0]
-        return os.path.join(self.markdown_directory, f"{base_name}.md")
+    def _relative_name(self, source_key: str) -> str:
+        """Path of ``source_key`` relative to the source dir, or its basename."""
+        if self.source_directory:
+            abs_key = os.path.abspath(source_key)
+            if abs_key == self.source_directory or abs_key.startswith(self.source_directory + os.sep):
+                return os.path.relpath(abs_key, self.source_directory)
+        return os.path.basename(source_key)
 
-    def _build_metadata_path(self, source_path: str) -> str:
-        rel_path = os.path.relpath(source_path, self.base_directory)
-        base_name = os.path.splitext(rel_path)[0]
-        return os.path.join(self.markdown_directory, f"{base_name}_metadata.json")
+    def _stem(self, source_key: str) -> str:
+        """Relative name with the extension removed (e.g. ``general/note``)."""
+        return os.path.splitext(self._relative_name(source_key))[0]
+
+    def _build_markdown_path(self, source_key: str) -> str:
+        return os.path.join(self.output_directory, f"{self._stem(source_key)}.md")
+
+    def _build_metadata_path(self, source_key: str) -> str:
+        return os.path.join(self.output_directory, f"{self._stem(source_key)}_metadata.json")

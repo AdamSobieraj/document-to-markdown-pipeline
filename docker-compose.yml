@@ -1,30 +1,35 @@
-version: '3.8'
-
 services:
-  # --- LOKALNE S3 (MINIO) ---
-  # Wersja obrazu przypięta w jednym miejscu (por. CLAUDE.md) — bump przez
-  # Renovate/Dependabot, nie na oko.
-  minio:
-    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+  # --- LOKALNE S3: SILO (społecznościowy fork MinIO) ---
+  # Dlaczego nie minio/minio: oficjalny obraz usunięto z Docker Hub (09/2026), repo zarchiwizowane.
+  # Silo zachowuje interfejs MinIO: zmienne MINIO_*, health /minio/health/live, konsolę :9001.
+  #   - binarka serwera: `silo` (nie `minio`), klient w obrazie: `mcli`
+  #   - entrypoint: /usr/bin/docker-entrypoint.sh, domyślny CMD: silo
+  #     => `command` poniżej to same argi jak w MinIO (binarki NIE podajemy — entrypoint ją wzywa)
+  # OBRAZ TRZECIEJ STRONY (pgsty/silo) — przed produkcją zweryfikować źródło + mieć backup danych.
+  # Tag przypięty (bump przez Renovate/Dependabot, nie na oko). Pull-owalność + Entrypoint/Cmd/Env
+  # zweryfikowane z rejestru 2026-12-27; jest nowszy niż RELEASE.2026-11-12 z propozycji.
+  silo:
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
     container_name: local_s3
     ports:
-      - "9000:9000"  # API S3 (dla Twojego skryptu Python: S3_ENDPOINT)
-      - "9001:9001"  # Konsola administratora (przeglądarka)
+      - "9000:9000"   # API S3  ->  S3_ENDPOINT=http://localhost:9000
+      - "9001:9001"   # konsola web (przeglądarka)
     environment:
-      MINIO_ROOT_USER: minioadmin      # Odpowiednik: S3_AKID
-      MINIO_ROOT_PASSWORD: minioadmin  # Odpowiednik: S3_SK
+      MINIO_ROOT_USER: minioadmin      # strona klienta: S3_AKID
+      MINIO_ROOT_PASSWORD: minioadmin  # strona klienta: S3_SK
     command: server /data --console-address ":9001"
     volumes:
-      - minio_data:/data
+      - silo_data:/data
     restart: unless-stopped
     healthcheck:
+      # standard MinIO; jeśli obrazu nie ma `curl`, zmień na: ["CMD", "mcli", "ready"]
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 40s
+      start_period: 30s
 
 volumes:
-  minio_data:
+  silo_data:
     name: markdown_base_vol
     driver: local

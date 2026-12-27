@@ -75,7 +75,7 @@ def _converter(tmp_path: Path) -> MarkDownConverter:
         source_type="local",
         destination_type="local",
         loader=LocalDataLoader(str(tmp_path)),
-        saver=LocalDataSaver(str(tmp_path)),
+        saver=LocalDataSaver(str(tmp_path), source_directory=str(tmp_path)),
         parser_selector=selector,
         max_file_size_mb=100,
     )
@@ -92,14 +92,13 @@ def test_text_files_end_to_end(tmp_path: Path) -> None:
     assert len(results) == 3
     assert all(r["status"] == "success" for r in results)
 
-    # markdown output lands under <base>_markdown/<domain>/
-    md_dir = tmp_path.with_name(f"{tmp_path.name}_markdown")
-    notes_md = md_dir / "general" / "note.md"
+    # markdown output lands under <out-dir>/<domain>/ (source structure mirrored)
+    notes_md = tmp_path / "general" / "note.md"
     assert notes_md.is_file()
     assert "plain note body" in notes_md.read_text(encoding="utf-8")
 
     # metadata json alongside, with the documented shape
-    meta_path = md_dir / "general" / "note_metadata.json"
+    meta_path = tmp_path / "general" / "note_metadata.json"
     assert meta_path.is_file()
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     assert meta["domain"] == "general"

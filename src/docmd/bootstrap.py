@@ -106,6 +106,7 @@ def _build_saver(
     *,
     out_bucket: str | None,
     output_directory: str | None,
+    source_directory: str | None,
 ) -> BaseDataSaver:
     if kind == "s3":
         bucket_name = out_bucket or _first(cfg, "out-bucket", "output_bucket") or _first(cfg, "bucket", "bucket_name")
@@ -117,7 +118,7 @@ def _build_saver(
     if not directory_value:
         raise ConfigurationError("Local destination requires a directory (config key 'out-dir' or --out-dir)")
     logger.info("Destination: local", directory=directory_value)
-    return LocalDataSaver(directory_value)
+    return LocalDataSaver(directory_value, source_directory=source_directory)
 
 
 def create_converter(
@@ -152,7 +153,13 @@ def create_converter(
     max_size = int(max_file_size_mb or cfg.get("chunking.max_file_size_mb") or 100)
 
     loader = _build_loader(source_kind, cfg, bucket=bucket, prefix=prefix, directory=directory)
-    saver = _build_saver(dest_kind, cfg, out_bucket=out_bucket, output_directory=output_directory)
+    saver = _build_saver(
+        dest_kind,
+        cfg,
+        out_bucket=out_bucket,
+        output_directory=output_directory,
+        source_directory=directory,
+    )
 
     return MarkDownConverter(
         source_type=source_kind,  # type: ignore[arg-type]
