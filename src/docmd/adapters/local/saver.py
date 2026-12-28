@@ -16,9 +16,10 @@ class LocalDataSaver(BaseDataSaver):
 
     When ``source_directory`` is known, the folder structure under it is
     mirrored into the output directory (``general/note.txt`` →
-    ``<out>/general/note.md``), matching the S3 saver's structure-preserving
-    convention. When it is not (e.g. an S3→local run), the file basename is
-    used so output still lands in the requested directory.
+    ``<out>/general/note.md``). When it is not (e.g. an S3→local run, where
+    the source key already carries the folder structure), the key's path is
+    preserved under the output directory — so same-named files from different
+    folders do not clobber each other.
     """
 
     def __init__(self, output_directory: str, *, source_directory: str | None = None) -> None:
@@ -54,12 +55,18 @@ class LocalDataSaver(BaseDataSaver):
         )
 
     def _relative_name(self, source_key: str) -> str:
-        """Path of ``source_key`` relative to the source dir, or its basename."""
+        """Path of ``source_key`` relative to the source dir.
+
+        When no source directory is known, the key's own folder structure is
+        preserved (S3-style keys like ``general/note.txt`` become
+        ``general/note.txt`` under the output dir, regardless of OS separator).
+        """
         if self.source_directory:
             abs_key = os.path.abspath(source_key)
             if abs_key == self.source_directory or abs_key.startswith(self.source_directory + os.sep):
                 return os.path.relpath(abs_key, self.source_directory)
-        return os.path.basename(source_key)
+        normalized = source_key.replace("\\", "/").lstrip("/")
+        return normalized.replace("/", os.sep)
 
     def _stem(self, source_key: str) -> str:
         """Relative name with the extension removed (e.g. ``general/note``)."""

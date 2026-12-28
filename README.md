@@ -120,7 +120,8 @@ Profiles present in the repo: `business_knowledge_base.yaml` (on top of `default
 Sections in `default.yaml` (non-secret keys):
 - `chunking` — `allowed_extensions`, `max_file_size_mb` (pre-flight);
 - `conversion` — `office_to_pdf`, `office_extensions` (docx/odt → PDF via Gotenberg);
-- `pipeline` — `skip_existing` (idempotent re-runs), `cleanup_converted_pdf`;
+- `pipeline` — `skip_existing` (idempotent re-runs), `cleanup_converted_pdf`,
+  `concurrency` (parallel files; default `1` = sequential);
 - `retry` — `max_attempts`, `base_delay_seconds`, `max_delay_seconds`, `jitter`
   (HTTP retries: Gotenberg + LLM).
 
@@ -159,8 +160,18 @@ the pipeline.
 
 - `pipeline.skip_existing: true` — a re-run skips files that already have a complete
   output (markdown + metadata) → status `skipped`, exit 0;
-- SIGTERM/SIGINT (e.g. a graceful pod stop in K8s) → the pipeline finishes the
-  current file and exits with code `3`; re-running the job is safe.
+- SIGTERM/SIGINT (e.g. a graceful pod stop in K8s) → the pipeline stops submitting
+  new work, lets any in-flight file(s) finish, and exits with code `3`; re-running
+  the job is safe.
+
+### Throughput (concurrency)
+
+- `pipeline.concurrency: N` — process up to `N` files at the same time on a bounded
+  thread pool (default `1` = strictly sequential). The run is I/O-bound (LLM vision
+  + Gotenberg), so `N > 1` speeds up batch runs while keeping per-file isolation,
+  stable result ordering, and safe interruption. Size `N` to sit at or below the LLM
+  provider's rate limit to avoid 429 storms (those are retried, but throttling is
+  cheaper than retrying).
 
 ### Telemetry and alerting
 
@@ -170,6 +181,35 @@ the pipeline.
 - the **`ErrorReporter`** port + the `StructlogErrorReporter` adapter: every failed
   file is reported with context (`file_key`, `error`); delivery is best-effort —
   a broken reporting backend never interrupts a run (covered by contract tests).
+
+### Distributed tracing (optional)
+
+OpenTelemetry tracing is **opt-in** so the base image stays lean — it is off by
+default and adds no runtime dependency unless you install the `observability`
+extra. When enabled, each run emits a `docmd.run` span with one nested
+`docmd.file` span per input file (correct parenting across the `concurrency`
+thread pool), carrying only operational attributes — `file_key`, counts, and
+status — **never** document content or PII.
+
+- **Install the extra** (not required unless you enable tracing):
+  `uv sync --extra observability` (or `pip install 'docmd[observability]'`).
+- **Enable it** via the profiled config (`observability.tracing:`):
+
+  ```yaml
+  observability:
+    tracing:
+      enabled: true            # master switch (default false = no-op spans)
+      service_name: docmd      # OTel "service.name" resource attribute
+      endpoint: http://otel-collector:4318   # OTLP/HTTP endpoint (required to trace)
+      sample_ratio: 1.0        # 0.0–1.0 fraction of runs traced
+  ```
+
+- The pipeline is wired through a small **`Tracer`/`Span` port**
+  (`docmd.ports.tracing`), with a no-op default and the OTel adapter
+  (`docmd.adapters.observability.otel_tracer`) selected in the composition root
+  — swapping exporters/backends never touches feature code. If tracing is
+  enabled but the extra is not installed, the run fails fast with an actionable
+  message at startup rather than silently dropping spans.
 
 ---
 

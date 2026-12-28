@@ -118,8 +118,19 @@ def test_vision_exhausts_attempts_then_none() -> None:
     assert fake.calls == 3
 
 
-def test_vision_empty_content_returns_none_without_retry() -> None:
-    client, fake = _make_client([""])
+def test_vision_empty_content_is_retried_then_none() -> None:
+    # An empty 200 body is treated as a retryable transient (a sporadic LLM
+    # hiccup), not a final result — so it is retried like any TransientError
+    # and only degrades to None once the attempts are exhausted.
+    client, fake = _make_client(["", "", ""])
     out = client.extract_markdown(system_prompt="s", user_prompt="u", image_b64="x", max_tokens=10)
     assert out is None
-    assert fake.calls == 1
+    assert fake.calls == 3  # retried like any transient, then degrades to None
+
+
+def test_vision_empty_content_succeeds_after_retry() -> None:
+    # The common failure mode: the first attempt comes back empty, a retry recovers.
+    client, fake = _make_client(["", "HELLO"])
+    out = client.extract_markdown(system_prompt="s", user_prompt="u", image_b64="x", max_tokens=10)
+    assert out == "HELLO"
+    assert fake.calls == 2

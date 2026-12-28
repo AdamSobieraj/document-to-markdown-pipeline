@@ -6,6 +6,7 @@ the first PDF is encountered.
 """
 
 import os
+import threading
 from collections.abc import Callable
 
 import structlog
@@ -29,6 +30,9 @@ class ParserSelector:
         self._pdf_parser_factory = pdf_parser_factory
         self._parsers: dict[str, BaseDocumentParser] = {}
         self._default_parser = TextParser()
+        # Guards the lazy check-and-set below so a factory runs exactly once
+        # even when several workers resolve the same extension at the same time.
+        self._lock = threading.Lock()
 
     @property
     def default_parser(self) -> TextParser:
@@ -36,28 +40,34 @@ class ParserSelector:
         return self._default_parser
 
     def get_parser(self, file_key: str) -> BaseDocumentParser:
-        """Returns the parser for a file key (cached after first use)."""
+        """Returns the parser for a file key (cached after first use).
+
+        Thread-safe: the lazy check-and-set is guarded by a lock, so a factory
+        (e.g. the PDF/vision parser) is instantiated exactly once even if several
+        workers request the same extension concurrently.
+        """
         ext = os.path.splitext(file_key)[1].lower()
 
-        if ext == ".pdf":
-            if ext not in self._parsers:
-                if self._pdf_parser_factory is None:
-                    raise RuntimeError("No PDF parser factory configured (vision endpoint not available)")
-                logger.info("Initializing PDF parser")
-                self._parsers[ext] = self._pdf_parser_factory()
-            return self._parsers[ext]
+        with self._lock:
+            if ext == ".pdf":
+                if ext not in self._parsers:
+                    if self._pdf_parser_factory is None:
+                        raise RuntimeError("No PDF parser factory configured (vision endpoint not available)")
+                    logger.info("Initializing PDF parser")
+                    self._parsers[ext] = self._pdf_parser_factory()
+                return self._parsers[ext]
 
-        if ext in {".docx", ".xlsx", ".pptx"}:
-            if ext not in self._parsers:
-                if ext == ".docx":
-                    new_parser: BaseDocumentParser = DocxParser()
-                elif ext == ".xlsx":
-                    new_parser = XlsxParser()
-                else:
-                    new_parser = PptxParser()
-                logger.info("Initializing parser", extension=ext)
-                self._parsers[ext] = new_parser
-            return self._parsers[ext]
+            if ext in {".docx", ".xlsx", ".pptx"}:
+                if ext not in self._parsers:
+                    if ext == ".docx":
+                        new_parser: BaseDocumentParser = DocxParser()
+                    elif ext == ".xlsx":
+                        new_parser = XlsxParser()
+                    else:
+                        new_parser = PptxParser()
+                    logger.info("Initializing parser", extension=ext)
+                    self._parsers[ext] = new_parser
+                return self._parsers[ext]
 
         logger.debug("Using default TextParser", extension=ext)
         return self._default_parser

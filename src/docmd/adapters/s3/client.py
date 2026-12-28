@@ -85,8 +85,11 @@ class S3Client:
         *,
         allowed_extensions: tuple[str, ...] | None = None,
     ) -> None:
-        if not settings.access_key_id or not settings.secret_access_key:
-            raise ConfigurationError("Missing S3 credentials (set S3_AKID and S3_SK, or use the .env file)")
+        # Both static keys may be absent: boto3 then resolves credentials from
+        # the default chain (IAM role / IRSA in Kubernetes, env, shared files).
+        # Exactly one set is a misconfiguration and fails fast.
+        if bool(settings.access_key_id) != bool(settings.secret_access_key):
+            raise ConfigurationError("S3 credentials must be provided together (both S3_AKID and S3_SK, or neither)")
         self._allowed_extensions = allowed_extensions
 
         ca_bundle = settings.ca_bundle
@@ -101,11 +104,11 @@ class S3Client:
             request_checksum_calculation="when_required",
             response_checksum_validation="when_required",
         )
-        session = boto3.Session(
-            aws_access_key_id=settings.access_key_id,
-            aws_secret_access_key=settings.secret_access_key,
-            region_name=settings.region,
-        )
+        session_kwargs: dict[str, Any] = {"region_name": settings.region}
+        if settings.access_key_id and settings.secret_access_key:
+            session_kwargs["aws_access_key_id"] = settings.access_key_id
+            session_kwargs["aws_secret_access_key"] = settings.secret_access_key
+        session = boto3.Session(**session_kwargs)
         logger.info(
             "S3Client initialized",
             endpoint=settings.endpoint_url or "<aws-default>",
@@ -138,6 +141,11 @@ class S3Client:
     def _call(self, operation: str, fn: Callable[[], Any]) -> Any:
         try:
             return fn()
+        except botocore.exceptions.NoCredentialsError as exc:
+            logger.error("S3 credentials not resolved", operation=operation, error=str(exc))
+            raise ConfigurationError(
+                "S3 credentials could not be resolved (set S3_AKID/S3_SK, or provide an IAM role)"
+            ) from exc
         except botocore.exceptions.ClientError as exc:
             logger.error("S3 call failed", operation=operation, error=str(exc))
             raise self._translate(exc, operation) from exc
@@ -170,6 +178,11 @@ class S3Client:
                     if allowed is not None and not key.lower().endswith(tuple(allowed)):
                         continue
                     yield key
+        except botocore.exceptions.NoCredentialsError as exc:
+            logger.error("S3 credentials not resolved", error=str(exc))
+            raise ConfigurationError(
+                "S3 credentials could not be resolved (set S3_AKID/S3_SK, or provide an IAM role)"
+            ) from exc
         except botocore.exceptions.ClientError as exc:
             logger.error("S3 list failed", error=str(exc))
             raise self._translate(exc, "list_objects") from exc

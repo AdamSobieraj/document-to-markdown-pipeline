@@ -11,6 +11,7 @@ from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
 from docmd.ports.errors import FIELD_ERROR, FIELD_ERROR_TYPE, ErrorReporter
 from docmd.ports.source_store import SourceArtifactStore
+from docmd.ports.tracing import Span, Tracer
 from docmd.ports.vision import VisionClient
 
 
@@ -180,3 +181,54 @@ class FakeErrorReporter(ErrorReporter):
             self.reports.append(record)
         except Exception:  # noqa: BLE001 - the port must never raise, so failures are counted
             self.delivery_failures += 1
+
+
+class FakeSpan(Span):
+    """Records every span operation in memory so tests can assert on them.
+
+    Mirrors the :class:`Span` contract: nothing raises; attributes, status,
+    exceptions and the ``ended`` flag are all observable after the run.
+    """
+
+    def __init__(self, name: str, *, parent: FakeSpan | None = None) -> None:
+        self.name = name
+        self.parent = parent
+        self.attributes: dict[str, object] = {}
+        self.status_ok: bool | None = None
+        self.status_message: str = ""
+        self.exceptions: list[BaseException] = []
+        self.ended = False
+
+    def set_attribute(self, key: str, value: str | int | float | bool) -> None:
+        self.attributes[key] = value
+
+    def set_status(self, ok: bool, message: str = "") -> None:
+        self.status_ok = ok
+        self.status_message = message
+
+    def record_exception(self, exc: Exception) -> None:
+        self.exceptions.append(exc)
+
+    def end(self) -> None:
+        self.ended = True
+
+
+class FakeTracer(Tracer):
+    """Records every span started (in creation order) and the ``shutdown`` call.
+
+    The contract fake for the :class:`Tracer` port, exercised both standalone
+    and through :class:`MarkDownConverter`.
+    """
+
+    def __init__(self) -> None:
+        self.spans: list[FakeSpan] = []
+        self.shutdown_calls = 0
+
+    def start_span(self, name: str, *, parent: Span | None = None) -> Span:
+        fake_parent = parent if isinstance(parent, FakeSpan) else None
+        span = FakeSpan(name, parent=fake_parent)
+        self.spans.append(span)
+        return span
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1

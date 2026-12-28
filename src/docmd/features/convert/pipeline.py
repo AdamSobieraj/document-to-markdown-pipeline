@@ -7,6 +7,7 @@ injected (see :mod:`docmd.bootstrap`, the composition root).
 
 import os
 from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Any, Literal
 
 import structlog
@@ -23,9 +24,11 @@ from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
 from docmd.ports.errors import ErrorReporter
 from docmd.ports.source_store import SourceArtifactStore
+from docmd.ports.tracing import Span, Tracer
 from docmd.schemas.file_key import FileKeyValidator, warn_unexpected_extension
 from docmd.schemas.processing_result import ProcessingResult
 from docmd.shared.graceful_stop import StopFlag
+from docmd.shared.tracing import NoopSpan
 
 logger = structlog.get_logger(__name__)
 
@@ -62,6 +65,8 @@ class MarkDownConverter:
         skip_existing: bool = False,
         cleanup_converted_pdf: bool = False,
         error_reporter: ErrorReporter | None = None,
+        concurrency: int = 1,
+        tracer: Tracer | None = None,
     ) -> None:
         self.source_type = source_type
         self.destination_type = destination_type
@@ -79,11 +84,17 @@ class MarkDownConverter:
         self.skip_existing = skip_existing
         self.cleanup_converted_pdf = cleanup_converted_pdf
         self.error_reporter = error_reporter
+        # Bounded parallelism. 1 = strictly sequential (the historical default);
+        # >1 = up to this many files in flight on a thread pool.
+        self.concurrency = max(1, concurrency)
+        # Optional tracing backend; span call-sites no-op (NoopSpan) when this is None.
+        self.tracer = tracer
 
         logger.info(
             "MarkDownConverter initialized",
             source_type=source_type,
             destination_type=destination_type,
+            concurrency=self.concurrency,
         )
 
     # ------------------------------------------------------------------
@@ -104,47 +115,148 @@ class MarkDownConverter:
     def process_all_files(self) -> list[dict[str, Any]]:
         """Process every file in the source; returns one result dict per file.
 
+        With ``concurrency == 1`` (the default) files are processed strictly in
+        order. With ``concurrency > 1`` they are processed on a bounded thread
+        pool — at most ``concurrency`` in flight at once — while the returned
+        results are still in stable input order. One file's failure never
+        aborts the run.
+
         Raises:
             PreFlightValidationError: pre-flight validation failures (before any
                 file is processed).
-            PipelineInterruptedError: a stop signal (e.g. SIGTERM) was received
-                between files; the run is safe to re-run.
+            PipelineInterruptedError: a stop signal (e.g. SIGTERM) was received;
+                the run is safe to re-run (completed outputs are kept).
         """
+        run_span = self._span("docmd.run")
+        try:
+            logger.info("Gathering list of files from source")
+            all_files = self.get_file_list()
+            total_files = len(all_files)
+            run_span.set_attribute("docmd.total_files", total_files)
+
+            logger.info("Running pre-flight file structure validation")
+            validator = FileStructureValidator(
+                self.loader,
+                max_file_size_mb=self.max_file_size_mb,
+                settings=self.preflight,
+            )
+            validator.validate_all(all_files)
+            logger.info("Pre-flight validation passed", files=total_files)
+
+            logger.info("Starting processing pipeline", total_files=total_files, concurrency=self.concurrency)
+            if total_files and self.concurrency > 1:
+                results = self._process_concurrent(all_files, run_span)
+            else:
+                results = self._process_sequential(all_files, run_span)
+
+            success = sum(1 for result in results if result.get("status") == "success")
+            skipped = sum(1 for result in results if result.get("status") == "skipped")
+            errors = len(results) - success - skipped
+            logger.info(
+                "Pipeline completed",
+                total=total_files,
+                success=success,
+                errors=errors,
+                skipped=skipped,
+            )
+            run_span.set_attribute("docmd.success", success)
+            run_span.set_attribute("docmd.errors", errors)
+            run_span.set_attribute("docmd.skipped", skipped)
+            if errors:
+                run_span.set_status(False, f"{errors} file(s) failed")
+            else:
+                run_span.set_status(True)
+            return results
+        except Exception as exc:  # noqa: BLE001 - record the failure on the run span, then re-raise
+            run_span.record_exception(exc)
+            run_span.set_status(False, str(exc))
+            raise
+        finally:
+            run_span.end()
+
+    def flush(self) -> None:
+        """Flush and release the tracer backend.
+
+        Safe to call unconditionally — a no-op when tracing is not wired. Called
+        once at the end of the run so a batch exporter ships all spans before the
+        process exits.
+        """
+        if self.tracer is None:
+            return
+        try:
+            self.tracer.shutdown()
+        except Exception:  # noqa: BLE001 - runs in a finally block; must never break the exit
+            logger.warning("Failed to shut down the tracer")
+
+    def _process_sequential(self, all_files: Sequence[str], run_span: Span) -> list[dict[str, Any]]:
+        """Process files one at a time, in order (the historical default)."""
         results: list[dict[str, Any]] = []
-        processed_count = 0
-        error_count = 0
-        skipped_count = 0
-
-        logger.info("Gathering list of files from source")
-        all_files = self.get_file_list()
-        total_files = len(all_files)
-
-        logger.info("Running pre-flight file structure validation")
-        validator = FileStructureValidator(
-            self.loader,
-            max_file_size_mb=self.max_file_size_mb,
-            settings=self.preflight,
-        )
-        validator.validate_all(all_files)
-        logger.info("Pre-flight validation passed", files=total_files)
-
-        logger.info("Starting processing pipeline", total_files=total_files)
+        total = len(all_files)
         for idx, file_key in enumerate(all_files, 1):
             if self._stop_requested():
                 logger.warning(
                     "Stop requested; interrupting pipeline",
                     index=idx,
-                    total=total_files,
+                    total=total,
                     file_key=file_key,
                 )
-                raise PipelineInterruptedError(f"Interrupted before processing file {idx}/{total_files} ({file_key})")
+                raise PipelineInterruptedError(f"Interrupted before processing file {idx}/{total} ({file_key})")
 
-            logger.info("Processing file", index=idx, total=total_files, file_key=file_key)
+            logger.info("Processing file", index=idx, total=total, file_key=file_key)
+            results.append(self._handle_file(file_key, run_span))
+        return results
 
+    def _process_concurrent(self, all_files: Sequence[str], run_span: Span) -> list[dict[str, Any]]:
+        """Process files on a bounded thread pool, returning results in input order.
+
+        A sliding window keeps at most ``concurrency`` files in flight. A stop
+        signal stops any further submissions; already-in-flight files finish
+        (bounded, never a hard kill) before the run aborts. One file's failure
+        never breaks the pool or its siblings.
+        """
+        total = len(all_files)
+        window = max(1, min(self.concurrency, total))
+        collected: dict[int, dict[str, Any]] = {}
+
+        with ThreadPoolExecutor(max_workers=window, thread_name_prefix="docmd") as pool:
+            next_idx = 0
+            pending: dict[Future[dict[str, Any]], int] = {}
+            while next_idx < total or pending:
+                if self._stop_requested():
+                    completed = len(collected)
+                    logger.warning(
+                        "Stop requested; interrupting pipeline",
+                        total=total,
+                        completed=completed,
+                    )
+                    raise PipelineInterruptedError(f"Interrupted after {completed}/{total} files")
+
+                while next_idx < total and len(pending) < window:
+                    file_key = all_files[next_idx]
+                    pending[pool.submit(self._handle_file, file_key, run_span)] = next_idx
+                    next_idx += 1
+
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    collected[pending.pop(future)] = future.result()
+
+        return [collected[i] for i in range(total)]
+
+    def _handle_file(self, file_key: str, run_span: Span) -> dict[str, Any]:
+        """Process one file with isolation, emitting a ``docmd.file`` span under ``run_span``.
+
+        A per-file failure never raises out — it becomes an ``error`` result, so
+        one bad file can never abort the run (or, under concurrency, its siblings).
+        """
+        file_span = self._span("docmd.file", parent=run_span)
+        file_span.set_attribute("docmd.file_key", file_key)
+        try:
+            raised: Exception | None = None
             try:
                 result = self.process_single_file(file_key)
             except Exception as exc:  # noqa: BLE001 - per-file isolation
                 logger.error("Unexpected error processing file", file_key=file_key, error=str(exc))
+                raised = exc
                 result = {
                     "file_key": file_key,
                     "status": "error",
@@ -152,28 +264,27 @@ class MarkDownConverter:
                 }
 
             result = self._normalize_result(file_key, result)
-            results.append(result)
-
             status = result.get("status")
             if status == "success":
-                processed_count += 1
                 logger.info("Successfully processed file", file_key=file_key)
+                file_span.set_status(True)
             elif status == "skipped":
-                skipped_count += 1
+                file_span.set_status(True)
             else:
-                error_count += 1
+                error_message = str(result.get("error") or "file processing failed")
                 logger.warning("Failed to process file", file_key=file_key, error=result.get("error"))
                 if status == "error":
                     self._report_file_error(file_key, result.get("error"))
+                file_span.set_status(False, error_message)
+                if raised is not None:
+                    file_span.record_exception(raised)
+                elif status == "error":
+                    file_span.record_exception(RuntimeError(error_message))
 
-        logger.info(
-            "Pipeline completed",
-            total=total_files,
-            success=processed_count,
-            errors=error_count,
-            skipped=skipped_count,
-        )
-        return results
+            file_span.set_attribute("docmd.status", str(status))
+            return result
+        finally:
+            file_span.end()
 
     def process_single_file(self, file_key: str) -> dict[str, Any]:
         """Run one file through load → parse → save; always returns a dict."""
@@ -273,6 +384,12 @@ class MarkDownConverter:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
+
+    def _span(self, name: str, *, parent: Span | None = None) -> Span:
+        """Start a span, falling back to a no-op when tracing is not wired in."""
+        if self.tracer is None:
+            return NoopSpan()
+        return self.tracer.start_span(name, parent=parent)
 
     def _stop_requested(self) -> bool:
         """True once a stop signal has been received (if a flag is wired)."""

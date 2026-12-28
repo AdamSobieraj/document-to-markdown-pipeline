@@ -21,19 +21,24 @@ EXIT_CONFIG = 2  # the pipeline could not be configured
 EXIT_INTERRUPTED = 3  # stop signal received (SIGTERM/SIGINT); safe to re-run
 
 
-def resolve_exit_code(*, success: int, errors: int, strict: bool = False) -> int:
+def resolve_exit_code(*, success: int, errors: int, empty: int = 0, strict: bool = False) -> int:
     """Map a run's per-file outcome to a process exit code.
 
     Args:
         success: number of files that succeeded.
         errors: number of files that errored.
-        strict: when True, any per-file error is a hard failure.
+        empty: number of files that produced no documents (extraction degraded
+            to zero output, e.g. a total vision/LLM outage). These are treated
+            as failures for the purpose of deciding whether the run made any
+            progress, but they are recoverable by a re-run.
+        strict: when True, any per-file failure (error or empty) is a hard failure.
 
     Returns:
         ``EXIT_OK`` or ``EXIT_FAILED``.
     """
-    if strict and errors > 0:
+    failed = errors + empty
+    if strict and failed > 0:
         return EXIT_FAILED
-    if errors > 0 and success == 0:
+    if failed > 0 and success == 0:
         return EXIT_FAILED
     return EXIT_OK

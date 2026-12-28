@@ -67,6 +67,8 @@ applying. They are all intentionally non-secret where possible.
 | `docmd-incoming` / `docmd-markdown` | `30-docmd-configmap.yaml` | Your real source / destination bucket names. |
 | `http://silo:9000` | `30-docmd-configmap.yaml` `S3_ENDPOINT` | In-cluster Silo service URL, or your external/managed S3 URL. |
 | `https://llm.example/v1` + `LLM_MODEL` | `30-docmd-configmap.yaml` | Your OpenAI-compatible vision endpoint. |
+| `APP__PIPELINE__CONCURRENCY` (default `1`) | `30-docmd-configmap.yaml` | Files processed at once. `>1` for faster I/O-bound batches; size to your LLM rate limit and the pod's memory limit. |
+| `APP__OBSERVABILITY__TRACING__*` (disabled) | `30-docmd-configmap.yaml` | Turn distributed tracing on/off and set the OTLP endpoint (see below). |
 | `0 */6 * * *` | `60-docmd-cronjob.yaml` `schedule` | Your desired cadence. |
 | `docmd` | `00-namespace.yaml` | Namespace name (keep it consistent across all files if you rename). |
 
@@ -143,6 +145,53 @@ interrupted run resumes instead of re-doing finished files.
 - **docmd**: no probes — it is a batch process. Liveness is enforced by
   `activeDeadlineSeconds` (6h hard cap) and the graceful-stop contract above.
   This matches the code: docmd has no `/healthz` because it is not a server.
+
+## Throughput (concurrency)
+
+- `APP__PIPELINE__CONCURRENCY` (configmap) → `pipeline.concurrency`. Default
+  `1` = strictly sequential (one file at a time, in order). The batch is
+  I/O-bound (LLM vision + Gotenberg), so setting it `>1` processes up to that
+  many files at once on a bounded thread pool — faster batches, while keeping
+  per-file isolation, stable result ordering, and the graceful-stop contract.
+- Size it at or below your LLM provider's rate limit (429s are retried, but
+  throttling is cheaper than retrying).
+- Each in-flight file holds a raw document in memory, so raise the pod's
+  `memory` limit in `60/61` proportionally (the default `1Gi` is a safe
+  starting point for `2–4`).
+
+## Distributed tracing (optional)
+
+OpenTelemetry tracing is **off by default** so the base image stays lean (no
+SDK, smaller and faster to cold-start). Turning it on takes three things:
+
+1. **An image built with the OpenTelemetry extra.** The default build is lean,
+   so build (or have CI build) the tracing-capable variant:
+   ```bash
+   docker build --build-arg OBSERVABILITY_EXTRA="--extra observability" \
+     --tag <your-image>:<tag> .
+   ```
+   Add the same `--build-arg` to the `docker build` step in `release.yml` if
+   you want the published image to carry it.
+2. **A reachable OTLP/HTTP endpoint** — an in-cluster collector or a managed
+   backend.
+3. **The configmap keys** in `30-docmd-configmap.yaml`:
+   ```yaml
+   APP__OBSERVABILITY__TRACING__ENABLED: "true"
+   APP__OBSERVABILITY__TRACING__SERVICE_NAME: "docmd"
+   APP__OBSERVABILITY__TRACING__ENDPOINT: "http://otel-collector:4318"
+   APP__OBSERVABILITY__TRACING__SAMPLE_RATIO: "1.0"   # 0.0-1.0
+   ```
+
+Spans carry only operational data — one `docmd.run` span per batch with a
+nested `docmd.file` span per input file, plus counts and status — **never**
+document content or PII. If tracing is enabled but the image lacks the extra,
+the run fails fast at startup with an actionable message (it does not silently
+drop spans); if the endpoint is empty, tracing is skipped without failing the
+run.
+
+> Egress: if your OTLP endpoint is out-of-cluster, allow egress to it (typically
+> OTLP/HTTP 4318) the same way you allow the external LLM endpoint — see
+> `80-networkpolicy.yaml`.
 
 ## Notes / hardening
 

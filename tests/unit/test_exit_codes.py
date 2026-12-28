@@ -36,3 +36,18 @@ def test_strict_mode_any_error_is_failure() -> None:
 
 def test_strict_mode_clean_run_is_ok() -> None:
     assert resolve_exit_code(success=5, errors=0, strict=True) == EXIT_OK
+
+
+def test_run_with_only_empty_files_is_failure() -> None:
+    # A total extraction outage degrades files to "empty", not "error" —
+    # the run still made no progress and must not exit 0.
+    assert resolve_exit_code(success=0, errors=0, empty=3) == EXIT_FAILED
+
+
+def test_soft_mode_empty_files_with_progress_is_ok() -> None:
+    # Made progress -> success; the empty files are recoverable by a re-run.
+    assert resolve_exit_code(success=2, errors=0, empty=1) == EXIT_OK
+
+
+def test_strict_mode_empty_files_are_failures() -> None:
+    assert resolve_exit_code(success=5, errors=0, empty=1, strict=True) == EXIT_FAILED

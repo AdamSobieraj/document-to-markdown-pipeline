@@ -5,6 +5,7 @@ The PDF render path is skipped when PyMuPDF (``fitz``) is unavailable.
 """
 
 import io
+import threading
 
 import pytest
 
@@ -52,6 +53,27 @@ def test_selector_without_factory_refuses_pdf() -> None:
 
 def test_selector_is_stable_across_repeated_selection(selector: ParserSelector) -> None:
     assert selector.get_parser("a.docx") is selector.get_parser("a.docx")
+
+
+def test_selector_pdf_factory_is_called_once_under_concurrency() -> None:
+    """The lazy PDF parser must be built exactly once even under a race.
+
+    Without a lock around the check-and-set, concurrent ``get_parser`` calls
+    could each observe a missing entry and invoke the factory several times.
+    """
+    calls: list[int] = []
+
+    def factory() -> BaseDocumentParser:
+        calls.append(1)
+        return TextParser()
+
+    selector = ParserSelector(pdf_parser_factory=factory)
+    threads = [threading.Thread(target=selector.get_parser, args=("report.pdf",)) for _ in range(32)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(calls) == 1, "the PDF parser factory must run exactly once despite concurrent access"
 
 
 def test_all_routed_parsers_implement_port(selector: ParserSelector) -> None:

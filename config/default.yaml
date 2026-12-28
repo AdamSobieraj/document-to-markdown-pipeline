@@ -59,9 +59,16 @@ conversion:
 # already have a complete output (markdown + metadata both present). Enable
 # cleanup_converted_pdf to delete the generated pdfconvert_ artifacts after they
 # have been processed.
+#
+# concurrency: how many files are processed at the same time. 1 (default) is
+# strictly sequential (one file at a time, in order). Set >1 to process on a
+# bounded thread pool — at most `concurrency` files in flight — which speeds up
+# I/O-bound work (vision LLM + Gotenberg calls) while keeping per-file isolation
+# and stable result ordering. Choose a value at or below your LLM rate limit.
 pipeline:
   skip_existing: false
   cleanup_converted_pdf: false
+  concurrency: 1
 
 # ==============================================================================
 # 5 RESILIENCE (outbound HTTP retries: Gotenberg + LLM vision)
@@ -75,3 +82,24 @@ retry:
   base_delay_seconds: 0.5
   max_delay_seconds: 15.0
   jitter: true
+
+# ==============================================================================
+# 6 OBSERVABILITY (distributed tracing)
+# ==============================================================================
+# Optional OpenTelemetry tracing. Disabled by default so the base image stays
+# lean — enable it AND install the extra (uv sync --extra observability) to
+# emit spans. Spans carry only operational attributes (file key, counts, status);
+# never document content or PII.
+#
+# enabled:      master switch. false = no-op spans (the default).
+# service_name: the OTel "service.name" resource attribute reported to the backend.
+# endpoint:     OTLP/HTTP endpoint for the span exporter (e.g.
+#               http://otel-collector:4318 or a Tempo/Grafana/OTel Collector URL).
+#               When tracing is enabled but this is empty, tracing is skipped.
+# sample_ratio: 0.0–1.0 — the fraction of runs traced (1.0 = every run).
+observability:
+  tracing:
+    enabled: false
+    service_name: docmd
+    endpoint: null
+    sample_ratio: 1.0

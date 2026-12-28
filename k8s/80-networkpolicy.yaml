@@ -66,7 +66,10 @@ spec:
 # Allow docmd pods to reach in-cluster dependencies and DNS (egress).
 # If the LLM endpoint is external, this egress rule is not enough on its own —
 # allow egress to the LLM's CIDR / domain via your egress gateway / a policy
-# named here. DNS is always required for in-cluster name resolution.
+# named here. The same applies to an external OTLP/tracing endpoint (Faza 5):
+# if you enable tracing and point APP__OBSERVABILITY__TRACING__ENDPOINT at an
+# out-of-cluster collector, allow egress to it (typically OTLP/HTTP 4318). DNS
+# is always required for in-cluster name resolution.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

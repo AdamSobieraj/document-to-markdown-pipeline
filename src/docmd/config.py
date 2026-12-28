@@ -122,9 +122,13 @@ class Settings(BaseSettings):
 
     @property
     def app_overrides(self) -> dict[str, str]:
-        """All ``APP__SECTION__KEY`` env vars, consumed by the config loader."""
+        """All ``APP__SECTION__KEY`` env vars, consumed by the config loader.
+
+        The ``APP__`` prefix is kept: ``apply_env_overrides`` only honours keys
+        that start with it and strips it itself before merging.
+        """
         prefix = "APP__"
-        return {key[len(prefix) :]: value for key, value in os.environ.items() if key.startswith(prefix)}
+        return {key: value for key, value in os.environ.items() if key.startswith(prefix)}
 
     def valid_extensions(self) -> tuple[str, ...]:
         """Parsed ``VALID_FILE_EXTENSIONS`` (comma separated, lowercased)."""

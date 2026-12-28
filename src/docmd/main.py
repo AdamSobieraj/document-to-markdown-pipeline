@@ -15,6 +15,7 @@ from docmd.domain.errors import (
     PipelineInterruptedError,
     PreFlightValidationError,
 )
+from docmd.features.convert.pipeline import MarkDownConverter
 from docmd.features.convert.run_report import build_run_report
 from docmd.observability.logging import configure_logging
 from docmd.shared.exit_codes import EXIT_CONFIG, EXIT_FAILED, EXIT_INTERRUPTED, resolve_exit_code
@@ -81,6 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     install_signal_handlers(stop_flag)
 
     started = time.monotonic()
+    converter: MarkDownConverter | None = None
     try:
         converter = create_converter(
             source_type=args.source_type,
@@ -110,15 +112,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     except PipelineError as exc:
         logger.error("Pipeline error", error=str(exc))
         return EXIT_FAILED
-
-    report = build_run_report(
-        results,
-        duration_seconds=time.monotonic() - started,
-        finished_at=datetime.now(UTC).isoformat(),
-    )
-    # One structured, machine-readable summary line for operators / alerting.
-    logger.info("run_report", **report.model_dump())
-    return resolve_exit_code(success=report.success, errors=report.error, strict=args.strict)
+    else:
+        report = build_run_report(
+            results,
+            duration_seconds=time.monotonic() - started,
+            finished_at=datetime.now(UTC).isoformat(),
+        )
+        # One structured, machine-readable summary line for operators / alerting.
+        logger.info("run_report", **report.model_dump())
+        return resolve_exit_code(success=report.success, errors=report.error, empty=report.empty, strict=args.strict)
+    finally:
+        # Flush the tracer so a batch exporter ships all spans before exit, even
+        # on the error/interrupt paths above. No-op when tracing is not wired.
+        if converter is not None:
+            converter.flush()
 
 
 if __name__ == "__main__":

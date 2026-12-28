@@ -1,5 +1,6 @@
 """S3 data loader adapter (implements the ``BaseDataLoader`` port)."""
 
+import os
 from collections.abc import Iterator
 
 import structlog
@@ -17,7 +18,14 @@ class S3DataLoader(BaseDataLoader):
     The :class:`S3Client` is injected (built once in the composition root).
     """
 
-    def __init__(self, bucket_name: str, prefix: str = "", *, s3_client: S3Client) -> None:
+    def __init__(
+        self,
+        bucket_name: str,
+        prefix: str = "",
+        *,
+        s3_client: S3Client,
+        allowed_extensions: tuple[str, ...] | None = None,
+    ) -> None:
         self.bucket_name = bucket_name
 
         clean_prefix = prefix.strip() if prefix else ""
@@ -29,10 +37,19 @@ class S3DataLoader(BaseDataLoader):
             logger.warning("!!! No prefix specified — the ENTIRE bucket will be processed !!!")
 
         self._client = s3_client
+        # Lowercased for case-insensitive comparison against S3 key extensions.
+        self._allowed_extensions = frozenset(ext.lower() for ext in allowed_extensions) if allowed_extensions else None
 
     def list_files(self) -> Iterator[str]:
-        """Lists all files in the bucket under the configured prefix."""
-        return self._client.list_objects(self.bucket_name, self.prefix)
+        """Lists files in the bucket under the configured prefix.
+
+        When ``allowed_extensions`` is set, only keys whose extension matches
+        (case-insensitively) are yielded; otherwise every key is returned.
+        """
+        allowed = self._allowed_extensions
+        for key in self._client.list_objects(self.bucket_name, self.prefix):
+            if allowed is None or os.path.splitext(key)[1].lower() in allowed:
+                yield key
 
     def load_raw_data(self, file_key: str) -> bytes:
         """Loads raw file bytes from S3."""

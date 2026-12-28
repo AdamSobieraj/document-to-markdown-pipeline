@@ -57,6 +57,12 @@ ENV UV_NATIVE_TLS=true
 # Copy from the cache instead of linking since it's a mounted volume
 ENV UV_LINK_MODE=copy
 
+# Optional extras to install alongside the base dependencies. Empty by default,
+# so the shipped image stays lean (no OpenTelemetry, smaller + faster cold start).
+# Build a tracing-capable image with:
+#   docker build --build-arg OBSERVABILITY_EXTRA="--extra observability" ...
+ARG OBSERVABILITY_EXTRA=""
+
 # Generate proper TOML lockfile first
 RUN --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=README.md,target=README.md \
@@ -66,7 +72,7 @@ RUN --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
 RUN --mount=type=cache,target=/home/app/.cache/uv,uid=1000,gid=1000 \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=uv.lock,target=uv.lock \
-    uv sync --frozen --no-install-project --no-dev --no-editable
+    uv sync --frozen --no-install-project --no-dev --no-editable ${OBSERVABILITY_EXTRA}
 
 # Remove .venv before copying source code to avoid conflicts
 RUN rm -rf /app/.venv
@@ -76,7 +82,7 @@ COPY --chown=app:app . /app
 
 # Reinstall everything including the project
 RUN --mount=type=cache,target=/home/app/.cache/uv,uid=1000,gid=1000 \
-    uv sync --frozen --no-dev --no-editable
+    uv sync --frozen --no-dev --no-editable ${OBSERVABILITY_EXTRA}
 
 # Remove unnecessary files from the virtual environment before copying
 RUN find /app/.venv -type d -name '__pycache__' -prune -exec rm -rf {} + || true && \

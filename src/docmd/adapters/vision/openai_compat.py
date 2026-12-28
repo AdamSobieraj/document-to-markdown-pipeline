@@ -83,8 +83,11 @@ class OpenAICompatVisionClient(VisionClient):
 
         Any SDK exception is translated into a domain error so the retry layer
         can decide whether it is retryable. A 200 response with empty content is
-        a *result* (not a failure), so it is returned as ``""`` and must not be
-        retried.
+        treated as a *retryable transient*: a single page flaking to empty (a
+        truncation, a ``max_tokens`` boundary, a swallowed mid-stream error) is
+        far more common than a genuinely blank page, so it is raised as a
+        :class:`TransientError` and retried like any other transient rather than
+        accepted as a final "nothing to say" result.
         """
         try:
             response = self._client.chat.completions.create(
@@ -111,7 +114,9 @@ class OpenAICompatVisionClient(VisionClient):
             raise classify_llm_error(exc) from exc
 
         content = response.choices[0].message.content
-        return content if content else ""
+        if not content:
+            raise TransientError("Vision endpoint returned empty content (retryable)")
+        return content
 
     def _log_retry(self, attempt: int, exc: BaseException, delay: float) -> None:
         logger.warning(
@@ -148,7 +153,7 @@ class OpenAICompatVisionClient(VisionClient):
             logger.error("Vision endpoint call failed", model=self._model, error=str(exc))
             return None
 
-        if not content:
-            logger.warning("Vision endpoint returned empty content")
-            return None
+        # ``_call_once`` either returns non-empty content or raises a
+        # TransientError on an empty body, so ``content`` is guaranteed non-empty
+        # here. An exhausted empty-body retry lands in the ``except`` above.
         return content

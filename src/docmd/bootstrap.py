@@ -37,6 +37,7 @@ from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
 from docmd.ports.source_store import SourceArtifactStore
+from docmd.ports.tracing import Tracer
 from docmd.shared.graceful_stop import StopFlag
 from docmd.shared.retry import RetrySettings
 
@@ -93,6 +94,7 @@ def _build_loader(
     bucket: str | None,
     prefix: str | None,
     directory: str | None,
+    allowed_extensions: tuple[str, ...] | None = None,
 ) -> BaseDataLoader:
     if kind == "s3":
         bucket_name = bucket or _first(cfg, "bucket", "bucket_name")
@@ -100,12 +102,17 @@ def _build_loader(
             raise ConfigurationError("S3 source requires a bucket (config key 'bucket' or --bucket)")
         prefix_value = prefix or _first(cfg, "prefix") or ""
         logger.info("Source: S3", bucket=bucket_name, prefix=prefix_value)
-        return S3DataLoader(bucket_name, prefix=prefix_value, s3_client=_get_s3_client())
+        return S3DataLoader(
+            bucket_name,
+            prefix=prefix_value,
+            s3_client=_get_s3_client(),
+            allowed_extensions=allowed_extensions,
+        )
     directory_value = directory or _first(cfg, "dir", "directory")
     if not directory_value:
         raise ConfigurationError("Local source requires a directory (config key 'dir' or --dir)")
     logger.info("Source: local", directory=directory_value)
-    return LocalDataLoader(directory_value)
+    return LocalDataLoader(directory_value, allowed_extensions=allowed_extensions)
 
 
 def _build_saver(
@@ -121,7 +128,13 @@ def _build_saver(
         if not bucket_name:
             raise ConfigurationError("S3 destination requires a bucket (config key 'out-bucket' or --out-bucket)")
         logger.info("Destination: S3", bucket=bucket_name)
-        return S3DataSaver(bucket_name, s3_client=_get_s3_client())
+        s3_settings = get_settings().s3()
+        return S3DataSaver(
+            bucket_name,
+            s3_client=_get_s3_client(),
+            endpoint_url=s3_settings.endpoint_url,
+            region=s3_settings.region,
+        )
     directory_value = output_directory or _first(cfg, "out-dir", "output_directory", "dir", "directory")
     if not directory_value:
         raise ConfigurationError("Local destination requires a directory (config key 'out-dir' or --out-dir)")
@@ -152,6 +165,45 @@ def _build_retry_settings(cfg: ProfiledConfig) -> RetrySettings:
         max_delay_seconds=float(cfg.get("retry.max_delay_seconds", 15.0) or 15.0),
         jitter=_truthy(cfg.get("retry.jitter"), default=True),
     )
+
+
+def _build_tracer(cfg: ProfiledConfig) -> Tracer | None:
+    """Build the tracing backend (``observability.tracing.*``) when enabled.
+
+    Returns ``None`` when tracing is off (the default) — the pipeline then
+    emits no-op spans, keeping the base image lean (no OpenTelemetry required).
+    The OpenTelemetry adapter is imported lazily, so the optional extra is only
+    needed when tracing is actually turned on.
+    """
+    enabled = _truthy(cfg.get("observability.tracing.enabled"), default=False)
+    if not enabled:
+        return None
+
+    service_name = str(cfg.get("observability.tracing.service_name") or "docmd")
+    endpoint_raw = cfg.get("observability.tracing.endpoint")
+    endpoint = endpoint_raw.strip() if isinstance(endpoint_raw, str) and endpoint_raw.strip() else None
+    sample_ratio = float(cfg.get("observability.tracing.sample_ratio", 1.0) or 1.0)
+
+    if not endpoint:
+        logger.warning("Tracing enabled but no OTLP endpoint configured; tracing disabled")
+        return None
+
+    try:
+        from docmd.adapters.observability.otel_tracer import OtelTracer
+    except ImportError as exc:
+        raise ConfigurationError(
+            "Tracing is enabled but OpenTelemetry is not installed. "
+            "Install the extra with: uv sync --extra observability "
+            "(or: pip install 'docmd[observability]')."
+        ) from exc
+
+    logger.info(
+        "Tracing enabled",
+        service_name=service_name,
+        endpoint=endpoint,
+        sample_ratio=sample_ratio,
+    )
+    return OtelTracer(service_name, endpoint=endpoint, sample_ratio=sample_ratio)
 
 
 def _build_office_conversion(
@@ -228,7 +280,14 @@ def create_converter(
     max_size = int(max_file_size_mb or cfg.get("chunking.max_file_size_mb") or 100)
     retry = _build_retry_settings(cfg)
 
-    loader = _build_loader(source_kind, cfg, bucket=bucket, prefix=prefix, directory=directory)
+    loader = _build_loader(
+        source_kind,
+        cfg,
+        bucket=bucket,
+        prefix=prefix,
+        directory=directory,
+        allowed_extensions=allowed or None,
+    )
     saver = _build_saver(
         dest_kind,
         cfg,
@@ -245,6 +304,11 @@ def create_converter(
 
     skip_existing = _truthy(cfg.get("pipeline.skip_existing"), default=False)
     cleanup_converted_pdf = _truthy(cfg.get("pipeline.cleanup_converted_pdf"), default=False)
+    # Bounded parallelism (1 = sequential). Guarded so a non-positive or
+    # misconfigured value degrades to the safe sequential default instead of
+    # failing at runtime.
+    concurrency = max(1, int(cfg.get("pipeline.concurrency", 1) or 1))
+    tracer = _build_tracer(cfg)
 
     return MarkDownConverter(
         source_type=source_kind,  # type: ignore[arg-type]
@@ -262,4 +326,6 @@ def create_converter(
         skip_existing=skip_existing,
         cleanup_converted_pdf=cleanup_converted_pdf,
         error_reporter=StructlogErrorReporter(),
+        concurrency=concurrency,
+        tracer=tracer,
     )

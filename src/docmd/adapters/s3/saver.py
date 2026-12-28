@@ -12,15 +12,38 @@ from docmd.ports.data_saver import BaseDataSaver
 logger = structlog.get_logger(__name__)
 
 
+def build_s3_url(*, bucket: str, key: str, endpoint_url: str | None = None, region: str | None = None) -> str:
+    """Build a public object URL for an S3 key.
+
+    A self-hosted endpoint (e.g. MinIO) uses path style. AWS uses
+    virtual-host style keyed off the region; ``us-east-1`` and a missing
+    region both fall back to the legacy global host. Pure logic — no I/O.
+    """
+    if endpoint_url:
+        return f"{endpoint_url.rstrip('/')}/{bucket}/{key}"
+    if region and region != "us-east-1":
+        return f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
+    return f"https://{bucket}.s3.amazonaws.com/{key}"
+
+
 class S3DataSaver(BaseDataSaver):
     """Saves markdown files to S3.
 
     Only responsible for writing files — no parsing, no metadata building.
     """
 
-    def __init__(self, bucket_name: str, *, s3_client: S3Client) -> None:
+    def __init__(
+        self,
+        bucket_name: str,
+        *,
+        s3_client: S3Client,
+        endpoint_url: str | None = None,
+        region: str | None = None,
+    ) -> None:
         self.bucket_name = bucket_name
         self._client = s3_client
+        self._endpoint_url = endpoint_url
+        self._region = region
 
     def save_markdown(self, source_key: str, markdown_content: str) -> str:
         """Saves markdown to a folder with the ``_markdown`` suffix.
@@ -52,7 +75,12 @@ class S3DataSaver(BaseDataSaver):
 
     def get_markdown_url(self, markdown_key: str) -> str:
         """Generates a public S3 URL for the markdown file."""
-        return f"https://{self.bucket_name}.s3.amazonaws.com/{markdown_key}"
+        return build_s3_url(
+            bucket=self.bucket_name,
+            key=markdown_key,
+            endpoint_url=self._endpoint_url,
+            region=self._region,
+        )
 
     def output_exists(self, source_key: str) -> bool:
         """True when both the markdown and the metadata objects already exist."""

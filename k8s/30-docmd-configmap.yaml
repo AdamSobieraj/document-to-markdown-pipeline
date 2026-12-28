@@ -45,3 +45,24 @@ data:
   APP_PROFILE: "default"
   DOCMD_MAX_FILE_SIZE_MB: "100"
   DOCMD_DEBUG: "false"
+
+  # How many files are processed at once (Faza 4). 1 = strictly sequential.
+  # The run is I/O-bound (LLM vision + Gotenberg), so >1 speeds up a batch while
+  # keeping per-file isolation and stable result ordering. Size it at or below
+  # your LLM rate limit to avoid 429 storms. Higher N also needs more memory
+  # (see the pod's resources in 60/61).
+  APP__PIPELINE__CONCURRENCY: "1"
+
+  # --- 4. Distributed tracing (Faza 5) — OFF by default (lean image) ---
+  # These map to the `observability.tracing.*` profiled keys via APP__* overrides.
+  # Enabling tracing REQUIRES an image built with the OpenTelemetry extra
+  # (see the README: docker build --build-arg OBSERVABILITY_EXTRA="--extra observability")
+  # and a reachable OTLP/HTTP endpoint. While disabled or with an empty endpoint
+  # the pipeline emits no-op spans and needs no SDK.
+  APP__OBSERVABILITY__TRACING__ENABLED: "false"
+  APP__OBSERVABILITY__TRACING__SERVICE_NAME: "docmd"
+  # OTLP/HTTP endpoint for the span exporter (e.g. an in-cluster collector or a
+  # managed backend). Leave empty to keep tracing off even if ENABLED is true.
+  APP__OBSERVABILITY__TRACING__ENDPOINT: ""
+  # 0.0-1.0 fraction of runs traced (1.0 = every run).
+  APP__OBSERVABILITY__TRACING__SAMPLE_RATIO: "1.0"
