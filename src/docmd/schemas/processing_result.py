@@ -12,7 +12,7 @@ class ProcessingResult(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     file_key: str = Field(min_length=1, description="File key/path")
-    status: Literal["success", "error", "empty"] = Field(description="Processing status")
+    status: Literal["success", "error", "empty", "skipped"] = Field(description="Processing status")
     document_count: int | None = Field(default=None, ge=0, description="Number of documents generated")
     error: str | None = Field(default=None, description="Error message if failed")
     metadata: dict[str, Any] | None = Field(default=None, description="File metadata")

@@ -1,0 +1,112 @@
+# Least-privilege NetworkPolicies for the docmd namespace.
+#
+# Model: default-deny inbound; then allow exactly the edges the pipeline needs.
+# Outbound is not globally denied (the LLM endpoint may be external), but the
+# common in-cluster edges are pinned explicitly so new workloads do not inherit
+# silent access.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: docmd
+  labels:
+    app.kubernetes.io/part-of: docmd
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress: []
+---
+# docmd -> Gotenberg (office -> PDF), port 3000.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-docmd-to-gotenberg
+  namespace: docmd
+  labels:
+    app.kubernetes.io/part-of: docmd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gotenberg
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: docmd
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# docmd -> Silo (S3 API), port 9000. (Skip if S3 is external.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-docmd-to-silo
+  namespace: docmd
+  labels:
+    app.kubernetes.io/part-of: docmd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: silo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: docmd
+      ports:
+        - protocol: TCP
+          port: 9000
+---
+# Allow docmd pods to reach in-cluster dependencies and DNS (egress).
+# If the LLM endpoint is external, this egress rule is not enough on its own —
+# allow egress to the LLM's CIDR / domain via your egress gateway / a policy
+# named here. DNS is always required for in-cluster name resolution.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-docmd-egress
+  namespace: docmd
+  labels:
+    app.kubernetes.io/part-of: docmd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: docmd
+  policyTypes:
+    - Egress
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Gotenberg (in-cluster).
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gotenberg
+      ports:
+        - protocol: TCP
+          port: 3000
+    # Silo (in-cluster). Remove if S3 is external.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: silo
+      ports:
+        - protocol: TCP
+          port: 9000

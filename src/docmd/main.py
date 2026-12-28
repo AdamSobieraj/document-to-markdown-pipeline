@@ -2,13 +2,23 @@
 
 import argparse
 import sys
+import time
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 import structlog
 
 from docmd.bootstrap import create_converter
-from docmd.domain.errors import ConfigurationError, PipelineError, PreFlightValidationError
+from docmd.domain.errors import (
+    ConfigurationError,
+    PipelineError,
+    PipelineInterruptedError,
+    PreFlightValidationError,
+)
+from docmd.features.convert.run_report import build_run_report
 from docmd.observability.logging import configure_logging
+from docmd.shared.exit_codes import EXIT_CONFIG, EXIT_FAILED, EXIT_INTERRUPTED, resolve_exit_code
+from docmd.shared.graceful_stop import StopFlag, install_signal_handlers
 
 logger = structlog.get_logger(__name__)
 
@@ -49,14 +59,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Maximum file size in MB for the pre-flight check",
     )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Hard-fail (exit 1) when any file fails; default is soft (exit 0 if any progress was made)",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Runs the pipeline; returns a process exit code (0 = success)."""
+    """Runs the pipeline; returns a process exit code.
+
+    Contract: 0 = OK (soft: any progress or no failures), 1 = failed
+    (--strict, or no progress with failures), 2 = configuration error,
+    3 = interrupted by a stop signal (re-run to resume via skip_existing).
+    """
     args = _build_arg_parser().parse_args(argv)
     configure_logging(debug=args.debug)
 
+    stop_flag = StopFlag()
+    install_signal_handlers(stop_flag)
+
+    started = time.monotonic()
     try:
         converter = create_converter(
             source_type=args.source_type,
@@ -69,26 +93,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             directory=args.directory,
             output_directory=args.output_directory,
             max_file_size_mb=args.max_file_size_mb,
+            stop_flag=stop_flag,
         )
         results = converter.process_all_files()
+    except PipelineInterruptedError as exc:
+        logger.warning("Interrupted (re-run to resume)", error=str(exc))
+        return EXIT_INTERRUPTED
     except PreFlightValidationError as exc:
         for file_key, check, detail in exc.issues:
             logger.error("Pre-flight issue", file=file_key, check=check, detail=detail)
         logger.error("Aborted: pre-flight validation failed", issues=len(exc.issues))
-        return 1
+        return EXIT_FAILED
     except ConfigurationError as exc:
         logger.error("Configuration error", error=str(exc))
-        return 2
+        return EXIT_CONFIG
     except PipelineError as exc:
         logger.error("Pipeline error", error=str(exc))
-        return 1
+        return EXIT_FAILED
 
-    total = len(results)
-    success = sum(1 for r in results if r.get("status") == "success")
-    errors = sum(1 for r in results if r.get("status") == "error")
-    empty = sum(1 for r in results if r.get("status") == "empty")
-    logger.info("Run summary", total=total, success=success, errors=errors, empty=empty)
-    return 1 if errors else 0
+    report = build_run_report(
+        results,
+        duration_seconds=time.monotonic() - started,
+        finished_at=datetime.now(UTC).isoformat(),
+    )
+    # One structured, machine-readable summary line for operators / alerting.
+    logger.info("run_report", **report.model_dump())
+    return resolve_exit_code(success=report.success, errors=report.error, strict=args.strict)
 
 
 if __name__ == "__main__":

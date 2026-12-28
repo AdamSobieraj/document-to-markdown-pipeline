@@ -1,0 +1,47 @@
+# Non-secret, per-environment values for the docmd pod.
+#
+# These become the pod's environment (see envFrom in 60/61). The key groups are:
+#   1. Endpoint URLs  (read by src/docmd/config.py from the environment)
+#   2. Bucket / scope (consumed by the CLI args in the pod command)
+#   3. Pipeline knobs (limits, profile, debugging)
+#
+# Real credentials (S3 keys, LLM key, Gotenberg key) do NOT live here — they are
+# in 40-docmd-secret.yaml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: docmd-config
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: docmd
+    app.kubernetes.io/part-of: docmd
+data:
+  # --- 1. Endpoints (config.py reads these from the environment) ---
+  # S3: in-cluster Silo by default. For an external/managed bucket, set this to
+  # the public/managed URL (e.g. https://s3.eu-north-1.amazonaws.com).
+  S3_ENDPOINT: "http://silo:9000"
+  S3_REGION: "eu-north-1"
+  # For a self-signed in-cluster endpoint you may need to trust a CA bundle:
+  # S3_SSL_VERIFY: "true"
+  # S3_CA_BUNDLE: "/etc/ssl/certs/ca-certificates.crt"
+
+  # Vision endpoint (OpenAI-compatible). Required for PDF input.
+  LLM_BASE_URL: "https://llm.example/v1"
+  LLM_MODEL: "your-vision-model"
+
+  # Gotenberg (office .docx/.odt -> PDF). In-cluster service below.
+  GOTENBERG_BASE_URL: "http://gotenberg:3000"
+  GOTENBERG_TIMEOUT: "120"
+
+  # --- 2. Bucket / scope (consumed by the CLI args in the pod command) ---
+  BUCKET: "docmd-incoming"
+  # Prefix to limit which keys are processed; empty = all keys in the bucket.
+  PREFIX: "general/"
+  OUT_BUCKET: "docmd-markdown"
+
+  # --- 3. Pipeline knobs ---
+  # Profiled YAML config (config/*.yaml in the image). Use "default" unless you
+  # have created a dedicated "prod" profile.
+  APP_PROFILE: "default"
+  DOCMD_MAX_FILE_SIZE_MB: "100"
+  DOCMD_DEBUG: "false"

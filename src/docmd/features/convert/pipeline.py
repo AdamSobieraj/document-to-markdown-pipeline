@@ -13,6 +13,7 @@ import structlog
 from langchain_core.documents import Document
 
 from docmd.config import PreflightSettings
+from docmd.domain.errors import PipelineInterruptedError
 from docmd.domain.office_conversion import OFFICE_TO_PDF_EXTENSIONS, is_converted_artifact, is_office_to_pdf
 from docmd.domain.parsers.selector import ParserSelector
 from docmd.features.convert.metadata_builder import MetadataBuilder
@@ -20,10 +21,11 @@ from docmd.features.convert.preflight import FileStructureValidator
 from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
+from docmd.ports.errors import ErrorReporter
 from docmd.ports.source_store import SourceArtifactStore
 from docmd.schemas.file_key import FileKeyValidator, warn_unexpected_extension
-from docmd.schemas.flexible_metadata import FlexibleMetadata
 from docmd.schemas.processing_result import ProcessingResult
+from docmd.shared.graceful_stop import StopFlag
 
 logger = structlog.get_logger(__name__)
 
@@ -56,6 +58,10 @@ class MarkDownConverter:
         office_converter: OfficeToPdfConverter | None = None,
         source_store: SourceArtifactStore | None = None,
         office_extensions: frozenset[str] | None = None,
+        stop_flag: StopFlag | None = None,
+        skip_existing: bool = False,
+        cleanup_converted_pdf: bool = False,
+        error_reporter: ErrorReporter | None = None,
     ) -> None:
         self.source_type = source_type
         self.destination_type = destination_type
@@ -69,6 +75,10 @@ class MarkDownConverter:
         self.office_converter = office_converter
         self.source_store = source_store
         self.office_extensions = office_extensions or OFFICE_TO_PDF_EXTENSIONS
+        self.stop_flag = stop_flag
+        self.skip_existing = skip_existing
+        self.cleanup_converted_pdf = cleanup_converted_pdf
+        self.error_reporter = error_reporter
 
         logger.info(
             "MarkDownConverter initialized",
@@ -95,12 +105,15 @@ class MarkDownConverter:
         """Process every file in the source; returns one result dict per file.
 
         Raises:
-            PipelineError: pre-flight validation failures (before any file
-                is processed) and other domain errors.
+            PreFlightValidationError: pre-flight validation failures (before any
+                file is processed).
+            PipelineInterruptedError: a stop signal (e.g. SIGTERM) was received
+                between files; the run is safe to re-run.
         """
         results: list[dict[str, Any]] = []
         processed_count = 0
         error_count = 0
+        skipped_count = 0
 
         logger.info("Gathering list of files from source")
         all_files = self.get_file_list()
@@ -117,6 +130,15 @@ class MarkDownConverter:
 
         logger.info("Starting processing pipeline", total_files=total_files)
         for idx, file_key in enumerate(all_files, 1):
+            if self._stop_requested():
+                logger.warning(
+                    "Stop requested; interrupting pipeline",
+                    index=idx,
+                    total=total_files,
+                    file_key=file_key,
+                )
+                raise PipelineInterruptedError(f"Interrupted before processing file {idx}/{total_files} ({file_key})")
+
             logger.info("Processing file", index=idx, total=total_files, file_key=file_key)
 
             try:
@@ -132,18 +154,24 @@ class MarkDownConverter:
             result = self._normalize_result(file_key, result)
             results.append(result)
 
-            if result.get("status") == "success":
+            status = result.get("status")
+            if status == "success":
                 processed_count += 1
                 logger.info("Successfully processed file", file_key=file_key)
+            elif status == "skipped":
+                skipped_count += 1
             else:
                 error_count += 1
                 logger.warning("Failed to process file", file_key=file_key, error=result.get("error"))
+                if status == "error":
+                    self._report_file_error(file_key, result.get("error"))
 
         logger.info(
             "Pipeline completed",
             total=total_files,
             success=processed_count,
             errors=error_count,
+            skipped=skipped_count,
         )
         return results
 
@@ -157,6 +185,13 @@ class MarkDownConverter:
             return {"file_key": file_key, "status": "error", "error": f"Invalid file key: {exc}"}
         warn_unexpected_extension(file_key, self.allowed_extensions or None)
 
+        # Idempotency: skip when a complete output for this input already exists.
+        if self.skip_existing:
+            effective_key = self._effective_save_key(file_key)
+            if self.saver.output_exists(effective_key):
+                logger.info("Skipped: output already exists", file_key=file_key, output_for=effective_key)
+                return {"file_key": file_key, "status": "skipped"}
+
         logger.debug("Processing file", file_key=file_key)
 
         # STEP 1: Load raw data.
@@ -167,6 +202,8 @@ class MarkDownConverter:
 
         # STEP 1.5: Office (docx/odt) → PDF via the external converter, stored
         # back into the source location, then follow the standard PDF path.
+        original_key = file_key
+        office_converted = False
         if self.office_converter is not None and is_office_to_pdf(file_key, self.office_extensions):
             try:
                 pdf_bytes = self.office_converter.convert_to_pdf(raw_data, filename=os.path.basename(file_key))
@@ -188,6 +225,7 @@ class MarkDownConverter:
             logger.info("Converted office file to PDF", source=file_key, converted=converted_key)
             file_key = converted_key
             raw_data = pdf_bytes
+            office_converted = True
 
         # STEP 2: Select parser.
         parser = self.parser_selector.get_parser(file_key)
@@ -203,10 +241,25 @@ class MarkDownConverter:
                 "error": "No documents generated after parsing",
             }
 
-        # STEP 4: Save Markdown and build metadata.
-        metadata = self._save_and_build_metadata(file_key, documents)
-        if FlexibleMetadata.validate_metadata(metadata):
-            logger.debug("Metadata validation passed", file_key=file_key)
+        # STEP 4: Save Markdown and build metadata. A failure here is a real
+        # error for this file, not a success with a hidden failure dict.
+        try:
+            metadata = self._save_and_build_metadata(file_key, documents)
+        except Exception as exc:  # noqa: BLE001 - per-file isolation
+            logger.error("Failed to save markdown/metadata", file_key=file_key, error=str(exc))
+            return {
+                "file_key": file_key,
+                "status": "error",
+                "error": f"Failed to save markdown/metadata: {exc}",
+            }
+
+        # STEP 5 (optional): remove the generated pdfconvert_ artifact.
+        if office_converted and self.cleanup_converted_pdf and self.source_store is not None:
+            try:
+                self.source_store.delete_converted_pdf(original_key)
+                logger.info("Cleaned up converted PDF", original=original_key)
+            except Exception as exc:  # noqa: BLE001 - cleanup is best-effort
+                logger.warning("Failed to clean up converted PDF", original=original_key, error=str(exc))
 
         logger.info("Successfully processed file", file_key=file_key, documents=len(documents))
         return {
@@ -221,37 +274,69 @@ class MarkDownConverter:
     # Internals
     # ------------------------------------------------------------------
 
-    def _save_and_build_metadata(self, file_key: str, documents: list[Document]) -> dict[str, Any]:
-        """Save Markdown + metadata; returns the metadata dict (always)."""
+    def _stop_requested(self) -> bool:
+        """True once a stop signal has been received (if a flag is wired)."""
+        return self.stop_flag is not None and self.stop_flag.is_stopped
+
+    def _report_file_error(self, file_key: str, error: str | None) -> None:
+        """Report a failed file to the error reporter (if one is wired). Never raises.
+
+        Defense-in-depth on top of the port's "never raises" contract: even a
+        rogue reporter implementation must not be able to break the run.
+        """
+        if self.error_reporter is None:
+            return
         try:
-            markdown_content = self.metadata_builder.combine_documents_to_markdown(documents)
-            markdown_key = self.saver.save_markdown(file_key, markdown_content)
-            markdown_url = self.saver.get_markdown_url(markdown_key)
-
-            domain = self.loader.extract_domain(file_key)
-            source_url = self.loader.build_source_uri(file_key)
-
-            metadata = self.metadata_builder.build_file_metadata(
-                file_key=file_key,
-                domain=domain,
-                source_url=source_url,
-                storage_type=self.source_type,
-                markdown_path=markdown_key,
-                markdown_url=markdown_url,
+            self.error_reporter.report_error(
+                "File processing failed",
+                context={"file_key": file_key, "error": error},
             )
+        except Exception:  # noqa: BLE001 - reporting must never break the pipeline
+            logger.warning("Error reporter failed to deliver", file_key=file_key)
 
-            metadata_key = self.saver.save_metadata(file_key, metadata)
-            logger.info("Metadata saved", key=metadata_key)
+    def _effective_save_key(self, file_key: str) -> str:
+        """The input key whose markdown output would be written for ``file_key``.
 
-            self.metadata_builder.enrich_documents(documents, metadata)
-            return metadata
-        except Exception as exc:  # noqa: BLE001 - keep the file result, report the failure
-            logger.error("Error saving/built metadata", file_key=file_key, error=str(exc))
-            return {
-                "file_key": file_key,
-                "error": str(exc),
-                "status": "metadata_build_failed",
-            }
+        For office files routed to the converter this is the derived
+        ``pdfconvert_`` key (what STEP 1.5 would save), so the skip-if-exists
+        check keys on the same target as the real write.
+        """
+        if (
+            self.office_converter is not None
+            and self.source_store is not None
+            and is_office_to_pdf(file_key, self.office_extensions)
+        ):
+            return self.source_store.converted_key_for(file_key)
+        return file_key
+
+    def _save_and_build_metadata(self, file_key: str, documents: list[Document]) -> dict[str, Any]:
+        """Save Markdown + metadata; returns the metadata dict.
+
+        Raises on any failure — the caller reports the file as an error. The
+        previous "swallow and return a failure dict" behavior made a failed save
+        look like a successful one.
+        """
+        markdown_content = self.metadata_builder.combine_documents_to_markdown(documents)
+        markdown_key = self.saver.save_markdown(file_key, markdown_content)
+        markdown_url = self.saver.get_markdown_url(markdown_key)
+
+        domain = self.loader.extract_domain(file_key)
+        source_url = self.loader.build_source_uri(file_key)
+
+        metadata = self.metadata_builder.build_file_metadata(
+            file_key=file_key,
+            domain=domain,
+            source_url=source_url,
+            storage_type=self.source_type,
+            markdown_path=markdown_key,
+            markdown_url=markdown_url,
+        )
+
+        metadata_key = self.saver.save_metadata(file_key, metadata)
+        logger.info("Metadata saved", key=metadata_key)
+
+        self.metadata_builder.enrich_documents(documents, metadata)
+        return metadata
 
     @staticmethod
     def _normalize_result(file_key: str, result: object) -> dict[str, Any]:

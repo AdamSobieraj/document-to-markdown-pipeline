@@ -54,6 +54,12 @@ class S3DataSaver(BaseDataSaver):
         """Generates a public S3 URL for the markdown file."""
         return f"https://{self.bucket_name}.s3.amazonaws.com/{markdown_key}"
 
+    def output_exists(self, source_key: str) -> bool:
+        """True when both the markdown and the metadata objects already exist."""
+        return self._client.key_exists(
+            self.bucket_name, self._build_markdown_key(source_key)
+        ) and self._client.key_exists(self.bucket_name, self._build_metadata_key(source_key))
+
     @staticmethod
     def _markdown_dir(source_key: str) -> str:
         s3_dir = os.path.dirname(source_key)

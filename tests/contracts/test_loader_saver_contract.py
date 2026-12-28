@@ -147,3 +147,14 @@ def test_get_markdown_url_is_nonempty(pair: tuple[BaseDataLoader, BaseDataSaver]
     key = next(loader.list_files())
     handle = saver.save_markdown(key, "x")
     assert saver.get_markdown_url(handle)
+
+
+def test_output_exists_requires_both(pair: tuple[BaseDataLoader, BaseDataSaver]) -> None:
+    """``output_exists`` is True only when markdown AND metadata are present."""
+    loader, saver = pair
+    key = next(loader.list_files())
+    assert saver.output_exists(key) is False
+    saver.save_markdown(key, "body")
+    assert saver.output_exists(key) is False  # markdown only is not "complete"
+    saver.save_metadata(key, {"k": "v"})
+    assert saver.output_exists(key) is True

@@ -1,0 +1,33 @@
+# HorizontalPodAutoscaler for Gotenberg (Faza 3).
+#
+# Apply when office->PDF conversion becomes a bottleneck and you want the
+# service to scale with load instead of a fixed replica count. The metrics
+# server (metrics-server or Prometheus adapter) must be installed and the
+# Deployment must have CPU/memory resource requests (it does, see
+# 50-gotenberg.yaml).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gotenberg
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: gotenberg
+    app.kubernetes.io/part-of: docmd
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gotenberg
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      # Give in-flight conversions time to finish before scaling down.
+      stabilizationWindowSeconds: 300

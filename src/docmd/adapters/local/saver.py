@@ -47,6 +47,12 @@ class LocalDataSaver(BaseDataSaver):
         """Generates a ``file://`` URL for the markdown file."""
         return f"file://{markdown_path}"
 
+    def output_exists(self, source_key: str) -> bool:
+        """True when both the markdown and the metadata files already exist."""
+        return os.path.exists(self._build_markdown_path(source_key)) and os.path.exists(
+            self._build_metadata_path(source_key)
+        )
+
     def _relative_name(self, source_key: str) -> str:
         """Path of ``source_key`` relative to the source dir, or its basename."""
         if self.source_directory:

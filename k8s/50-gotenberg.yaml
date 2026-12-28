@@ -1,0 +1,103 @@
+# Gotenberg (office .docx/.odt -> PDF) as a stateless Deployment + Service.
+#
+# The image and command mirror docker-compose.yml so local dev and the cluster
+# stay equivalent (a CLAUDE.md requirement: same behavior in test and in prod).
+# Port 3000, HTTP health check at /health.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gotenberg
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: gotenberg
+    app.kubernetes.io/part-of: docmd
+spec:
+  # 1 replica is the default. Scale with 90-gotenberg-hpa.yaml under load.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gotenberg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gotenberg
+        app.kubernetes.io/part-of: docmd
+    spec:
+      serviceAccountName: gotenberg
+      # The upstream Gotenberg image runs as root by default; we do not force a
+      # UID here. If you adopt a non-root Gotenberg build, add runAsNonRoot and
+      # set the namespace to the "restricted" PSS.
+      securityContext:
+        allowPrivilegeEscalation: false
+        seccompProfile:
+          type: RuntimeDefault
+        capabilities:
+          drop:
+            - ALL
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: gotenberg
+          # Pin a specific version (matches docker-compose.yml). Renovate can
+          # bump this tag.
+          image: gotenberg/gotenberg:8.15.0
+          imagePullPolicy: IfNotPresent
+          # --api-timeout keeps long LibreOffice conversions from being cut
+          # short by the API (matches the compose service command).
+          args:
+            - gotenberg
+            - --api-timeout=120s
+          ports:
+            - name: http
+              containerPort: 3000
+          # Gotenberg exposes a plain /health endpoint (200 when ready).
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
+          # LibreOffice + Chromium conversion is memory hungry; give it headroom
+          # and a CPU ceiling so one busy pod does not starve its neighbours.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gotenberg
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: gotenberg
+    app.kubernetes.io/part-of: docmd
+spec:
+  selector:
+    app.kubernetes.io/name: gotenberg
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

@@ -1,0 +1,23 @@
+# ServiceAccounts for the two workloads.
+#
+# No Role / RoleBinding is needed: docmd reads its credentials via injected
+# environment variables (see 40-docmd-secret.yaml), not the Kubernetes API.
+# If you later adopt the TokenRequest / in-cluster auth flow, add a Role and
+# RoleBinding here scoped to exactly the verbs it needs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: docmd
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: docmd
+    app.kubernetes.io/part-of: docmd
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gotenberg
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: gotenberg
+    app.kubernetes.io/part-of: docmd

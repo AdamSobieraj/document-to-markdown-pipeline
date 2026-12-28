@@ -1,0 +1,121 @@
+# OPTIONAL: in-cluster S3 (Silo / MinIO-compatible) for the pipeline.
+#
+# Apply this only if S3 is meant to live in the cluster. If you use an
+# external / managed S3 endpoint, skip this file and just set S3_ENDPOINT in
+# 30-docmd-configmap.yaml to that URL.
+#
+# Silo (a Postgres-backed S3-compatible object store) is what docker-compose.yml
+# runs locally (pgsty/silo). The bucket + service name must line up with
+# S3_ENDPOINT / BUCKET in the ConfigMap (default: silo:9000, bucket docmd-incoming).
+#
+# NOTE: a real production object store is usually a managed service with higher
+# durability guarantees than a single-PVC Silo. If data loss here would matter,
+# prefer managed S3 over this in-cluster option.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: silo-data
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: silo
+    app.kubernetes.io/part-of: docmd
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      # Size for your expected object volume; adjust before applying.
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: silo
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: silo
+    app.kubernetes.io/part-of: docmd
+spec:
+  # Single replica: the PVC is ReadWriteOnce and Silo is stateful. Do not run
+  # two replicas on this PVC (they would conflict). For real HA, use managed S3.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: silo
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: silo
+        app.kubernetes.io/part-of: docmd
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: silo
+          # Pin the version (matches docker-compose.yml).
+          image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: s3
+              containerPort: 9000
+            - name: console
+              containerPort: 9001
+          # Silo self-seeds an admin user; set these to real values and treat
+          # them as the S3 credentials (they also go in 40-docmd-secret.yaml).
+          env:
+            - name: SILO_ADMIN_USER
+              value: "docmd"
+            - name: SILO_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: docmd-secrets
+                  key: S3_SK
+            - name: SILO_S3_DOMAIN
+              value: "silo.docmd.svc"
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/silo
+          readinessProbe:
+            tcpSocket:
+              port: s3
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: s3
+            initialDelaySeconds: 15
+            periodSeconds: 20
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: silo-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: silo
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: silo
+    app.kubernetes.io/part-of: docmd
+spec:
+  selector:
+    app.kubernetes.io/name: silo
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+    - name: console
+      port: 9001
+      targetPort: console

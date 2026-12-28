@@ -50,3 +50,28 @@ conversion:
   office_extensions:
     - ".docx"
     - ".odt"
+
+# ==============================================================================
+# 4 PIPELINE BEHAVIOR
+# ==============================================================================
+# Idempotency and cleanup toggles. Both default to false (current behavior is
+# preserved). Enable skip_existing to make re-runs resume by skipping files that
+# already have a complete output (markdown + metadata both present). Enable
+# cleanup_converted_pdf to delete the generated pdfconvert_ artifacts after they
+# have been processed.
+pipeline:
+  skip_existing: false
+  cleanup_converted_pdf: false
+
+# ==============================================================================
+# 5 RESILIENCE (outbound HTTP retries: Gotenberg + LLM vision)
+# ==============================================================================
+# Transient failures (timeouts, 5xx, 429, connection errors) are retried with
+# exponential backoff + full jitter. Non-retryable failures (4xx) fail fast.
+# Set max_attempts: 1 to disable retries entirely (single attempt, prior
+# behavior). Delays are seconds; max_delay_seconds caps the exponential growth.
+retry:
+  max_attempts: 3
+  base_delay_seconds: 0.5
+  max_delay_seconds: 15.0
+  jitter: true

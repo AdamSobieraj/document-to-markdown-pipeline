@@ -139,3 +139,20 @@ def test_store_data_roundtrip(store: SourceArtifactStore) -> None:
         from pathlib import Path
 
         assert Path(key).read_bytes() == CONVERTED_PDF
+
+
+def test_store_converted_key_for_matches_save(store: SourceArtifactStore) -> None:
+    """``converted_key_for`` predicts the exact key ``save_converted_pdf`` writes."""
+    predicted = store.converted_key_for(SOURCE_KEY)
+    saved = store.save_converted_pdf(SOURCE_KEY, CONVERTED_PDF)
+    assert os.path.normpath(predicted) == os.path.normpath(saved)
+    basename = os.path.basename(predicted)
+    assert basename.startswith(PDF_CONVERT_PREFIX)
+    assert basename.endswith(".pdf")
+
+
+def test_store_delete_converted_pdf_is_idempotent(store: SourceArtifactStore) -> None:
+    """Deleting a converted PDF twice is a no-op, not an error."""
+    store.save_converted_pdf(SOURCE_KEY, CONVERTED_PDF)
+    store.delete_converted_pdf(SOURCE_KEY)
+    store.delete_converted_pdf(SOURCE_KEY)  # must not raise

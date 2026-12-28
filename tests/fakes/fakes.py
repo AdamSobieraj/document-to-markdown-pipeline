@@ -1,7 +1,7 @@
 """In-memory fakes implementing the data loader/saver, vision, and conversion ports."""
 
 import posixpath
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from docmd.domain.errors import TransientError
@@ -9,6 +9,7 @@ from docmd.domain.office_conversion import PDF_CONVERT_PREFIX
 from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
+from docmd.ports.errors import FIELD_ERROR, FIELD_ERROR_TYPE, ErrorReporter
 from docmd.ports.source_store import SourceArtifactStore
 from docmd.ports.vision import VisionClient
 
@@ -43,24 +44,37 @@ class FakeDataLoader(BaseDataLoader):
 
 
 class FakeDataSaver(BaseDataSaver):
-    """Records saves in memory; URLs are ``memory://``."""
+    """Records saves in memory; URLs are ``memory://``.
 
-    def __init__(self) -> None:
+    ``fail_on_save_markdown`` / ``fail_on_save_metadata`` raise on the matching
+    save so tests can exercise the pipeline's error handling for a failed save.
+    """
+
+    def __init__(self, *, fail_on_save_markdown: bool = False, fail_on_save_metadata: bool = False) -> None:
         self.markdown: dict[str, str] = {}
         self.metadata: dict[str, dict[str, Any]] = {}
+        self.fail_on_save_markdown = fail_on_save_markdown
+        self.fail_on_save_metadata = fail_on_save_metadata
 
     def save_markdown(self, file_key: str, content: str) -> str:
         key = f"{file_key}.md"
+        if self.fail_on_save_markdown:
+            raise RuntimeError("save_markdown failure (fake)")
         self.markdown[key] = content
         return key
 
     def save_metadata(self, file_key: str, metadata: dict[str, Any]) -> str:
         key = f"{file_key}_metadata.json"
+        if self.fail_on_save_metadata:
+            raise RuntimeError("save_metadata failure (fake)")
         self.metadata[key] = metadata
         return key
 
     def get_markdown_url(self, markdown_key: str) -> str:
         return f"memory://{markdown_key}"
+
+    def output_exists(self, source_key: str) -> bool:
+        return f"{source_key}.md" in self.markdown and f"{source_key}_metadata.json" in self.metadata
 
 
 class FakeVisionClient(VisionClient):
@@ -126,3 +140,43 @@ class FakeSourceArtifactStore(SourceArtifactStore):
         new_key = _converted_key(source_key)
         self.stored[new_key] = data
         return new_key
+
+    def converted_key_for(self, source_key: str) -> str:
+        return _converted_key(source_key)
+
+    def delete_converted_pdf(self, source_key: str) -> None:
+        self.stored.pop(_converted_key(source_key), None)
+
+
+class FakeErrorReporter(ErrorReporter):
+    """Records reported errors in memory; never raises (mirrors the adapter).
+
+    ``fail_delivery=True`` simulates a backend outage so the "never raises"
+    contract can be exercised on the fake just like on a real adapter.
+    """
+
+    def __init__(self, *, fail_delivery: bool = False) -> None:
+        self.reports: list[dict[str, Any]] = []
+        self.delivery_failures: int = 0
+        self._fail_delivery = fail_delivery
+
+    def report_error(
+        self,
+        message: str,
+        *,
+        error: BaseException | None = None,
+        context: Mapping[str, Any] | None = None,
+    ) -> None:
+        # Flat, top-level fields — mirrors the structlog adapter's observable output.
+        record: dict[str, Any] = {"message": message}
+        if context:
+            record.update(context)
+        if error is not None:
+            record.setdefault(FIELD_ERROR, f"{type(error).__name__}: {error}")
+            record.setdefault(FIELD_ERROR_TYPE, type(error).__name__)
+        try:
+            if self._fail_delivery:
+                raise RuntimeError("simulated delivery failure (fake)")
+            self.reports.append(record)
+        except Exception:  # noqa: BLE001 - the port must never raise, so failures are counted
+            self.delivery_failures += 1

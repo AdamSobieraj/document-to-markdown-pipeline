@@ -32,3 +32,11 @@ class S3SourceArtifactStore(SourceArtifactStore):
         self._client.upload_bytes(self._bucket, new_key, data, content_type="application/pdf")
         logger.info("Saved converted PDF to S3", key=f"s3://{self._bucket}/{new_key}")
         return new_key
+
+    def converted_key_for(self, source_key: str) -> str:
+        return _build_converted_key(source_key)
+
+    def delete_converted_pdf(self, source_key: str) -> None:
+        key = _build_converted_key(source_key)
+        self._client.delete_object(self._bucket, key)
+        logger.info("Deleted converted PDF from S3", key=f"s3://{self._bucket}/{key}")

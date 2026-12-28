@@ -1,0 +1,88 @@
+# docmd one-shot Job for on-demand runs (e.g. a backfill or a manual trigger).
+#
+# This is the SAME pod template as 60-docmd-cronjob.yaml, without the schedule.
+# Keep the two in sync (image, command, resources). To run:
+#
+#   kubectl -n docmd apply -f 61-docmd-job.yaml
+#   kubectl -n docmd logs -f job/docmd -c docmd
+#
+# If a Job named "docmd" already exists from a prior run, delete it first
+# (kubectl -n docmd delete job docmd --ignore-not-found) or give it a new name.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: docmd
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: docmd
+    app.kubernetes.io/component: converter
+    app.kubernetes.io/part-of: docmd
+spec:
+  activeDeadlineSeconds: 21600
+  backoffLimit: 3
+  backoffLimitExceededTTLSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docmd
+        app.kubernetes.io/component: converter
+        app.kubernetes.io/part-of: docmd
+    spec:
+      serviceAccountName: docmd
+      imagePullSecrets:
+        - name: ghcr-pull
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: docmd
+          image: ghcr.io/OWNER/document-to-markdown-pipeline:v1.0.0
+          imagePullPolicy: IfNotPresent
+          workingDir: /app
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              docmd \
+                --source-type s3 \
+                --dest-type s3 \
+                --config-dir /app/config \
+                --profile "${APP_PROFILE:-default}" \
+                --bucket "$BUCKET" \
+                --prefix "${PREFIX:-}" \
+                --out-bucket "$OUT_BUCKET" \
+                --max-file-size-mb "${DOCMD_MAX_FILE_SIZE_MB:-100}" \
+                --strict
+          envFrom:
+            - configMapRef:
+                name: docmd-config
+            - secretRef:
+                name: docmd-secrets
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: cache
+              mountPath: /home/app/.cache
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

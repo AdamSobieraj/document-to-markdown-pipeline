@@ -1,0 +1,15 @@
+# Namespace for the docmd pipeline and its companion services.
+#
+# "baseline" is used (not "restricted") so the upstream Gotenberg image, which
+# runs as root by default, is permitted. The docmd pod enforces non-root
+# itself (see 60/61). Promote to "restricted" if Gotenberg is hardened too.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: docmd
+  labels:
+    app.kubernetes.io/part-of: docmd
+    app.kubernetes.io/managed-by: manual
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: restricted

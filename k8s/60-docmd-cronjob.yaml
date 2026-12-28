@@ -1,0 +1,115 @@
+# docmd scheduled batch (the primary workload).
+#
+# docmd is a one-shot CLI (the image has no ENTRYPOINT/CMD), so the full
+# command is given here. Precedence in the code is:
+#   defaults < profiled YAML < APP__* env < CLI args
+# so the explicit CLI args below are the effective, reviewable source of truth
+# for the run, while endpoints + credentials come from env (30/40).
+#
+# Exit-code contract (see README): 0=OK, 1=failed, 2=config, 3=interrupted.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: docmd
+  namespace: docmd
+  labels:
+    app.kubernetes.io/name: docmd
+    app.kubernetes.io/component: converter
+    app.kubernetes.io/part-of: docmd
+spec:
+  # Cadence — change to your needs (cron syntax).
+  schedule: "0 */6 * * *"
+  # Anchor the schedule to a timezone you recognise when reading it.
+  timeZone: "Europe/Warsaw"
+  # Never overlap two batches (a run holds the source/dest buckets).
+  concurrencyPolicy: Forbid
+  # Keep a short history for troubleshooting without piling up objects.
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  # If the schedule fires but the Job cannot start within this window, skip it.
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docmd
+        app.kubernetes.io/component: converter
+        app.kubernetes.io/part-of: docmd
+    spec:
+      # Hard cap on a single run (6h). Prevents a hung batch from living forever.
+      activeDeadlineSeconds: 21600
+      # Retries cover transient S3 / LLM / Gotenberg outages. Note: a config
+      # error (exit 2) will uselessly retry these times before the Job fails.
+      backoffLimit: 3
+      backoffLimitExceededTTLSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: docmd
+            app.kubernetes.io/component: converter
+            app.kubernetes.io/part-of: docmd
+          # Optional (kustomize): annotate with `checksum/config: <sha>` of the
+          # ConfigMap so a config change re-schedules the next run. Plain kubectl
+          # leaves this to the schedule.
+        spec:
+          serviceAccountName: docmd
+          imagePullSecrets:
+            - name: ghcr-pull
+          restartPolicy: Never
+          # Give the in-flight file time to finish, then exit 3 (graceful stop).
+          terminationGracePeriodSeconds: 90
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: docmd
+              # Pin a release tag from release.yml (git SHA + version). Never :latest.
+              image: ghcr.io/OWNER/document-to-markdown-pipeline:v1.0.0
+              imagePullPolicy: IfNotPresent
+              workingDir: /app
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -euo pipefail
+                  docmd \
+                    --source-type s3 \
+                    --dest-type s3 \
+                    --config-dir /app/config \
+                    --profile "${APP_PROFILE:-default}" \
+                    --bucket "$BUCKET" \
+                    --prefix "${PREFIX:-}" \
+                    --out-bucket "$OUT_BUCKET" \
+                    --max-file-size-mb "${DOCMD_MAX_FILE_SIZE_MB:-100}" \
+                    --strict
+              envFrom:
+                - configMapRef:
+                    name: docmd-config
+                - secretRef:
+                    name: docmd-secrets
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 512Mi
+                limits:
+                  cpu: "1"
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                # The image bakes in /home/app/.cache and /tmp as the writable
+                # spots; mount scratch volumes so readOnlyRootFilesystem works.
+                - name: cache
+                  mountPath: /home/app/.cache
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: cache
+              emptyDir: {}
+            - name: tmp
+              emptyDir: {}

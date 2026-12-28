@@ -220,6 +220,22 @@ class S3Client:
             put_kwargs["ContentType"] = content_type
         self._call(f"upload_bytes:{key}", lambda: self._client.put_object(**put_kwargs))
 
+    def key_exists(self, bucket_name: str, key: str) -> bool:
+        """True when the object exists (HEAD request); False on 404/403.
+
+        Other failures (transient, other) propagate as domain errors.
+        """
+        try:
+            self._call(f"key_exists:{key}", lambda: self._client.head_object(Bucket=bucket_name, Key=key))
+            return True
+        except (NotFoundError, UnauthorizedError) as exc:
+            logger.debug("S3 object absent", operation="key_exists", key=key, reason=str(exc))
+            return False
+
+    def delete_object(self, bucket_name: str, key: str) -> None:
+        """Deletes an object (S3 delete is idempotent; a missing key is fine)."""
+        self._call(f"delete_object:{key}", lambda: self._client.delete_object(Bucket=bucket_name, Key=key))
+
     def head_bucket(self, bucket_name: str) -> None:
         """Checks the bucket exists and the caller may access it."""
         self._call(f"head_bucket:{bucket_name}", lambda: self._client.head_bucket(Bucket=bucket_name))

@@ -11,6 +11,7 @@ from typing import Any
 
 import structlog
 
+from docmd.adapters.errors.structlog_reporter import StructlogErrorReporter
 from docmd.adapters.http.gotenberg import GotenbergConverter
 from docmd.adapters.local.loader import LocalDataLoader
 from docmd.adapters.local.saver import LocalDataSaver
@@ -36,6 +37,8 @@ from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
 from docmd.ports.source_store import SourceArtifactStore
+from docmd.shared.graceful_stop import StopFlag
+from docmd.shared.retry import RetrySettings
 
 logger = structlog.get_logger(__name__)
 
@@ -48,9 +51,9 @@ def _get_s3_client() -> S3Client:
     return S3Client(get_settings().s3())
 
 
-def _build_pdf_parser() -> BaseDocumentParser:
+def _build_pdf_parser(retry: RetrySettings) -> BaseDocumentParser:
     """Lazy PDF parser: built on first use, so non-PDF runs need no LLM config."""
-    return PdfParser(OpenAICompatVisionClient(get_settings().llm()))
+    return PdfParser(OpenAICompatVisionClient(get_settings().llm(), retry=retry))
 
 
 def _load_profiled_config(
@@ -137,11 +140,26 @@ def _truthy(value: object, *, default: bool) -> bool:
     return default
 
 
+def _build_retry_settings(cfg: ProfiledConfig) -> RetrySettings:
+    """Read the resilience tuning (``retry.*``) from the profiled config.
+
+    Defaults match :class:`RetrySettings`. ``max_attempts: 1`` disables
+    retries (single attempt).
+    """
+    return RetrySettings(
+        max_attempts=int(cfg.get("retry.max_attempts", 3) or 3),
+        base_delay_seconds=float(cfg.get("retry.base_delay_seconds", 0.5) or 0.5),
+        max_delay_seconds=float(cfg.get("retry.max_delay_seconds", 15.0) or 15.0),
+        jitter=_truthy(cfg.get("retry.jitter"), default=True),
+    )
+
+
 def _build_office_conversion(
     cfg: ProfiledConfig,
     *,
     source_kind: str,
     bucket: str | None,
+    retry: RetrySettings,
 ) -> tuple[OfficeToPdfConverter | None, SourceArtifactStore | None, frozenset[str] | None]:
     """Build the office→PDF step (converter + source store) when enabled.
 
@@ -164,7 +182,7 @@ def _build_office_conversion(
     extensions_raw: Any = cfg.get("conversion.office_extensions")
     extensions = frozenset(str(ext).lower() for ext in (extensions_raw or ())) or None
 
-    converter = GotenbergConverter(settings)
+    converter = GotenbergConverter(settings, retry=retry)
     if source_kind == "s3":
         bucket_name = bucket or _first(cfg, "bucket", "bucket_name")
         if not bucket_name:
@@ -189,6 +207,7 @@ def create_converter(
     directory: str | None = None,
     output_directory: str | None = None,
     max_file_size_mb: int | None = None,
+    stop_flag: StopFlag | None = None,
 ) -> MarkDownConverter:
     """Build a fully-wired :class:`MarkDownConverter` from configuration.
 
@@ -207,6 +226,7 @@ def create_converter(
     allowed_raw: Any = cfg.get("chunking.allowed_extensions")
     allowed = tuple(str(ext).lower() for ext in (allowed_raw or ()))
     max_size = int(max_file_size_mb or cfg.get("chunking.max_file_size_mb") or 100)
+    retry = _build_retry_settings(cfg)
 
     loader = _build_loader(source_kind, cfg, bucket=bucket, prefix=prefix, directory=directory)
     saver = _build_saver(
@@ -220,18 +240,26 @@ def create_converter(
         cfg,
         source_kind=source_kind,
         bucket=bucket,
+        retry=retry,
     )
+
+    skip_existing = _truthy(cfg.get("pipeline.skip_existing"), default=False)
+    cleanup_converted_pdf = _truthy(cfg.get("pipeline.cleanup_converted_pdf"), default=False)
 
     return MarkDownConverter(
         source_type=source_kind,  # type: ignore[arg-type]
         destination_type=dest_kind,  # type: ignore[arg-type]
         loader=loader,
         saver=saver,
-        parser_selector=ParserSelector(pdf_parser_factory=_build_pdf_parser),
+        parser_selector=ParserSelector(pdf_parser_factory=lambda: _build_pdf_parser(retry)),
         max_file_size_mb=max_size,
         preflight=get_settings().preflight(),
         allowed_extensions=allowed or None,
         office_converter=office_converter,
         source_store=source_artifact_store,
         office_extensions=office_extensions,
+        stop_flag=stop_flag,
+        skip_existing=skip_existing,
+        cleanup_converted_pdf=cleanup_converted_pdf,
+        error_reporter=StructlogErrorReporter(),
     )

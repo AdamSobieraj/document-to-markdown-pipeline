@@ -25,3 +25,13 @@ class BaseDataSaver(ABC):
     @abstractmethod
     def get_markdown_url(self, markdown_key: str) -> str:
         """Generates a public URL for a stored markdown file."""
+
+    @abstractmethod
+    def output_exists(self, source_key: str) -> bool:
+        """True when a **complete** output (markdown + metadata) for ``source_key``
+        is already present in the destination.
+
+        Used for idempotent re-runs (skip-if-exists). Implementations must check
+        the *same* keys that ``save_markdown`` / ``save_metadata`` write for
+        ``source_key``, so the existence check and the write never diverge.
+        """
