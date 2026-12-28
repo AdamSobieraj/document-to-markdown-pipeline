@@ -44,6 +44,14 @@ class LlmSettings(BaseModel):
     timeout_seconds: float = 600.0
 
 
+class GotenbergSettings(BaseModel):
+    """Resolved Gotenberg (office→PDF) endpoint settings."""
+
+    base_url: str | None = None
+    api_key: str | None = None
+    timeout_seconds: float = 120.0
+
+
 class PreflightSettings(BaseModel):
     """Resolved pre-flight file integrity check settings."""
 
@@ -96,6 +104,11 @@ class Settings(BaseSettings):
     chat_api_key: str | None = None
     openai_api_key: str | None = None
     default_headers: str | None = None
+
+    # --- Gotenberg (office → PDF; used only when conversion is enabled) ---
+    gotenberg_base_url: str | None = None
+    gotenberg_api_key: str | None = None
+    gotenberg_timeout: float | None = None
 
     # --- Pre-flight checks ---
     pdf_magic: str | None = None
@@ -151,6 +164,14 @@ class Settings(BaseSettings):
             model=self.llm_model or self.chat_model,
             api_key=self.llm_api_key or self.chat_api_key or self.openai_api_key,
             default_headers=headers,
+        )
+
+    def gotenberg(self) -> GotenbergSettings:
+        """Resolve the Gotenberg (office→PDF) endpoint settings."""
+        return GotenbergSettings(
+            base_url=self.gotenberg_base_url,
+            api_key=self.gotenberg_api_key,
+            timeout_seconds=float(self.gotenberg_timeout or 120.0),
         )
 
     def preflight(self) -> PreflightSettings:

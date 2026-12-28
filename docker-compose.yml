@@ -29,6 +29,32 @@ services:
       retries: 3
       start_period: 30s
 
+  # --- OFFICE → PDF: GOTENBERG (stateless; LibreOffice + Chrome under the hood) ---
+  # Converts .docx/.odt (and .pptx) to PDF via POST /forms/libreoffice/convert.
+  # Consumed by docmd when GOTENBERG_BASE_URL is set (see .env / bootstrap).
+  # THIRD-PARTY IMAGE — vet the source. Tag pinned (bump via Renovate/Dependabot).
+  gotenberg:
+    image: gotenberg/gotenberg:8.15.0
+    container_name: local_gotenberg
+    ports:
+      - "3000:3000"   # API  ->  GOTENBERG_BASE_URL=http://localhost:3000
+    # To require an API key locally, uncomment (and set GOTENBERG_API_KEY in .env):
+    #   - "--api-key=change-me"
+    # Gotenberg's image ENTRYPOINT is `tini --` (a passthrough) and its default CMD
+    # is `gotenberg` — unlike silo (whose entrypoint script names the binary), the
+    # binary MUST be listed here or tini tries to exec the flag as a program and
+    # the container crash-loops with "No such file or directory".
+    command:
+      - "gotenberg"
+      - "--api-timeout=120s"   # allow long LibreOffice conversions
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
 volumes:
   silo_data:
     name: markdown_base_vol

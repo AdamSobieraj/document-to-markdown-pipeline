@@ -13,11 +13,14 @@ import structlog
 from langchain_core.documents import Document
 
 from docmd.config import PreflightSettings
+from docmd.domain.office_conversion import OFFICE_TO_PDF_EXTENSIONS, is_converted_artifact, is_office_to_pdf
 from docmd.domain.parsers.selector import ParserSelector
 from docmd.features.convert.metadata_builder import MetadataBuilder
 from docmd.features.convert.preflight import FileStructureValidator
+from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
+from docmd.ports.source_store import SourceArtifactStore
 from docmd.schemas.file_key import FileKeyValidator, warn_unexpected_extension
 from docmd.schemas.flexible_metadata import FlexibleMetadata
 from docmd.schemas.processing_result import ProcessingResult
@@ -30,8 +33,9 @@ StorageKind = Literal["s3", "local"]
 class MarkDownConverter:
     """Main pipeline orchestrator for converting documents to Markdown.
 
-    Steps: load raw data → select parser → parse to Markdown → save Markdown
-    + metadata. Each step is delegated to a specialized component.
+    Steps: load raw data → (optionally) convert office files (docx/odt) to PDF
+    via an external converter → select parser → parse to Markdown → save
+    Markdown + metadata. Each step is delegated to a specialized component.
 
     The constructor takes fully-wired ports (constructor injection); use
     :func:`docmd.bootstrap.create_converter` to build one from configuration.
@@ -49,6 +53,9 @@ class MarkDownConverter:
         max_file_size_mb: int = 100,
         preflight: PreflightSettings | None = None,
         allowed_extensions: Sequence[str] | None = None,
+        office_converter: OfficeToPdfConverter | None = None,
+        source_store: SourceArtifactStore | None = None,
+        office_extensions: frozenset[str] | None = None,
     ) -> None:
         self.source_type = source_type
         self.destination_type = destination_type
@@ -59,6 +66,9 @@ class MarkDownConverter:
         self.max_file_size_mb = max_file_size_mb
         self.preflight = preflight or PreflightSettings()
         self.allowed_extensions = tuple(allowed_extensions or ())
+        self.office_converter = office_converter
+        self.source_store = source_store
+        self.office_extensions = office_extensions or OFFICE_TO_PDF_EXTENSIONS
 
         logger.info(
             "MarkDownConverter initialized",
@@ -71,8 +81,15 @@ class MarkDownConverter:
     # ------------------------------------------------------------------
 
     def get_file_list(self) -> list[str]:
-        """All file keys/paths available in the source."""
-        return list(self.loader.list_files())
+        """All file keys/paths available in the source.
+
+        Generated ``pdfconvert_*`` artifacts are excluded when office→PDF
+        conversion is active, so a re-run never re-processes its own output.
+        """
+        files = list(self.loader.list_files())
+        if self.office_converter is not None:
+            files = [key for key in files if not is_converted_artifact(key)]
+        return files
 
     def process_all_files(self) -> list[dict[str, Any]]:
         """Process every file in the source; returns one result dict per file.
@@ -147,6 +164,30 @@ class MarkDownConverter:
         if not raw_data:
             logger.warning("No data loaded from source", file_key=file_key)
             return {"file_key": file_key, "status": "empty", "error": "No data loaded from source"}
+
+        # STEP 1.5: Office (docx/odt) → PDF via the external converter, stored
+        # back into the source location, then follow the standard PDF path.
+        if self.office_converter is not None and is_office_to_pdf(file_key, self.office_extensions):
+            try:
+                pdf_bytes = self.office_converter.convert_to_pdf(raw_data, filename=os.path.basename(file_key))
+            except Exception as exc:  # noqa: BLE001 - per-file isolation
+                logger.error("Office→PDF conversion failed", file_key=file_key, error=str(exc))
+                return {
+                    "file_key": file_key,
+                    "status": "error",
+                    "error": f"Office→PDF conversion failed: {exc}",
+                }
+            if self.source_store is None:
+                logger.error("Source store missing for office conversion", file_key=file_key)
+                return {
+                    "file_key": file_key,
+                    "status": "error",
+                    "error": "Source store not configured for office→PDF conversion",
+                }
+            converted_key = self.source_store.save_converted_pdf(file_key, pdf_bytes)
+            logger.info("Converted office file to PDF", source=file_key, converted=converted_key)
+            file_key = converted_key
+            raw_data = pdf_bytes
 
         # STEP 2: Select parser.
         parser = self.parser_selector.get_parser(file_key)

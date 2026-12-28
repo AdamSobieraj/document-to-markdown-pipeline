@@ -11,11 +11,14 @@ from typing import Any
 
 import structlog
 
+from docmd.adapters.http.gotenberg import GotenbergConverter
 from docmd.adapters.local.loader import LocalDataLoader
 from docmd.adapters.local.saver import LocalDataSaver
+from docmd.adapters.local.source_store import LocalSourceArtifactStore
 from docmd.adapters.s3.client import S3Client
 from docmd.adapters.s3.loader import S3DataLoader
 from docmd.adapters.s3.saver import S3DataSaver
+from docmd.adapters.s3.source_store import S3SourceArtifactStore
 from docmd.adapters.vision.openai_compat import OpenAICompatVisionClient
 from docmd.config import get_settings
 from docmd.config_loader import (
@@ -29,8 +32,10 @@ from docmd.domain.parsers.base import BaseDocumentParser
 from docmd.domain.parsers.pdf import PdfParser
 from docmd.domain.parsers.selector import ParserSelector
 from docmd.features.convert.pipeline import MarkDownConverter
+from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
+from docmd.ports.source_store import SourceArtifactStore
 
 logger = structlog.get_logger(__name__)
 
@@ -121,6 +126,57 @@ def _build_saver(
     return LocalDataSaver(directory_value, source_directory=source_directory)
 
 
+def _truthy(value: object, *, default: bool) -> bool:
+    """Interpret a config toggle that may be a bool, number, or string."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return default
+
+
+def _build_office_conversion(
+    cfg: ProfiledConfig,
+    *,
+    source_kind: str,
+    bucket: str | None,
+) -> tuple[OfficeToPdfConverter | None, SourceArtifactStore | None, frozenset[str] | None]:
+    """Build the office→PDF step (converter + source store) when enabled.
+
+    Returns ``(None, None, None)`` when conversion is off or the Gotenberg
+    endpoint is not configured, so the pipeline falls back to the legacy
+    office parsers (backward compatible).
+    """
+    enabled = _truthy(cfg.get("conversion.office_to_pdf"), default=True)
+    if not enabled:
+        logger.info("Office→PDF conversion disabled by config; using legacy office parsers")
+        return None, None, None
+
+    settings = get_settings().gotenberg()
+    if not settings.base_url:
+        logger.warning(
+            "Office→PDF enabled but GOTENBERG_BASE_URL is not set; using legacy office parsers",
+        )
+        return None, None, None
+
+    extensions_raw: Any = cfg.get("conversion.office_extensions")
+    extensions = frozenset(str(ext).lower() for ext in (extensions_raw or ())) or None
+
+    converter = GotenbergConverter(settings)
+    if source_kind == "s3":
+        bucket_name = bucket or _first(cfg, "bucket", "bucket_name")
+        if not bucket_name:
+            raise ConfigurationError("Office→PDF (S3 source) requires a bucket (config key 'bucket' or --bucket)")
+        store: SourceArtifactStore = S3SourceArtifactStore(bucket_name, s3_client=_get_s3_client())
+    else:
+        store = LocalSourceArtifactStore()
+
+    logger.info("Office→PDF conversion enabled", base_url=settings.base_url)
+    return converter, store, extensions
+
+
 def create_converter(
     source_type: str | None = None,
     destination_type: str | None = None,
@@ -160,6 +216,11 @@ def create_converter(
         output_directory=output_directory,
         source_directory=directory,
     )
+    office_converter, source_artifact_store, office_extensions = _build_office_conversion(
+        cfg,
+        source_kind=source_kind,
+        bucket=bucket,
+    )
 
     return MarkDownConverter(
         source_type=source_kind,  # type: ignore[arg-type]
@@ -170,4 +231,7 @@ def create_converter(
         max_file_size_mb=max_size,
         preflight=get_settings().preflight(),
         allowed_extensions=allowed or None,
+        office_converter=office_converter,
+        source_store=source_artifact_store,
+        office_extensions=office_extensions,
     )

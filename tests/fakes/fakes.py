@@ -1,10 +1,15 @@
-"""In-memory fakes implementing the data loader/saver and vision ports."""
+"""In-memory fakes implementing the data loader/saver, vision, and conversion ports."""
 
+import posixpath
 from collections.abc import Iterator
 from typing import Any
 
+from docmd.domain.errors import TransientError
+from docmd.domain.office_conversion import PDF_CONVERT_PREFIX
+from docmd.ports.converter import OfficeToPdfConverter
 from docmd.ports.data_loader import BaseDataLoader
 from docmd.ports.data_saver import BaseDataSaver
+from docmd.ports.source_store import SourceArtifactStore
 from docmd.ports.vision import VisionClient
 
 
@@ -85,3 +90,39 @@ class FakeVisionClient(VisionClient):
         if self.fail:
             raise RuntimeError("vision failure (fake)")
         return self.markdown
+
+
+class FakeOfficeToPdfConverter(OfficeToPdfConverter):
+    """Returns fixed PDF bytes; ``fail=True`` raises a :class:`TransientError`."""
+
+    def __init__(self, pdf: bytes = b"%PDF-1.4 fake", *, fail: bool = False) -> None:
+        self.pdf = pdf
+        self.fail = fail
+        self.calls: list[dict[str, Any]] = []
+
+    def convert_to_pdf(self, data: bytes, *, filename: str) -> bytes:
+        self.calls.append({"data": data, "filename": filename})
+        if self.fail:
+            raise TransientError("office→PDF conversion failure (fake)")
+        return self.pdf
+
+
+def _converted_key(source_key: str) -> str:
+    """``dir/raport.docx`` → ``dir/pdfconvert_raport.pdf`` (POSIX keys)."""
+    dirname = posixpath.dirname(source_key)
+    basename = posixpath.basename(source_key)
+    stem = posixpath.splitext(basename)[0]
+    name = f"{PDF_CONVERT_PREFIX}{stem}.pdf"
+    return f"{dirname}/{name}" if dirname else name
+
+
+class FakeSourceArtifactStore(SourceArtifactStore):
+    """Records converted PDFs in memory; derives the ``pdfconvert_`` key."""
+
+    def __init__(self) -> None:
+        self.stored: dict[str, bytes] = {}
+
+    def save_converted_pdf(self, source_key: str, data: bytes) -> str:
+        new_key = _converted_key(source_key)
+        self.stored[new_key] = data
+        return new_key

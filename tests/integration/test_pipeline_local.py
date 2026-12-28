@@ -13,11 +13,12 @@ from langchain_core.documents import Document
 
 from docmd.adapters.local.loader import LocalDataLoader
 from docmd.adapters.local.saver import LocalDataSaver
+from docmd.adapters.local.source_store import LocalSourceArtifactStore
 from docmd.domain.errors import PreFlightValidationError
 from docmd.domain.parsers.pdf import PdfParser
 from docmd.domain.parsers.selector import ParserSelector
 from docmd.features.convert.pipeline import MarkDownConverter
-from tests.fakes.fakes import FakeVisionClient
+from tests.fakes.fakes import FakeOfficeToPdfConverter, FakeVisionClient
 
 
 def _write(base: Path, rel: str, payload: bytes) -> None:
@@ -126,6 +127,52 @@ def test_pdf_end_to_end_with_fake_vision(tmp_path: Path) -> None:
     assert "Fake PDF page" in doc.page_content
     assert doc.metadata["parser"] == "openai_compatible_vision"
     assert results[0]["metadata"]["title"] == "doc.pdf"
+
+
+def test_docx_converted_to_pdf_end_to_end(tmp_path: Path) -> None:
+    """docx → Gotenberg (faked) → PDF stored in-source → PDF/vision path.
+
+    Uses the REAL local source store (disk write) and the real local saver, so
+    the derived naming (``pdfconvert_raport.pdf/.md/_metadata.json``) is
+    exercised end to end; only the converter and the vision call are faked.
+    """
+    _write(tmp_path, "general/raport.docx", _make_docx())
+
+    vision = FakeVisionClient(markdown="# Converted PDF\n\nbody text")
+    office = FakeOfficeToPdfConverter(pdf=_make_pdf())
+    selector = ParserSelector(pdf_parser_factory=lambda: PdfParser(vision))
+    conv = MarkDownConverter(
+        source_type="local",
+        destination_type="local",
+        loader=LocalDataLoader(str(tmp_path)),
+        saver=LocalDataSaver(str(tmp_path), source_directory=str(tmp_path)),
+        parser_selector=selector,
+        max_file_size_mb=100,
+        office_converter=office,
+        source_store=LocalSourceArtifactStore(),
+    )
+
+    results = conv.process_all_files()
+
+    assert len(results) == 1
+    assert results[0]["status"] == "success"
+    # The converter was called with the raw docx bytes + the original filename.
+    assert office.calls and office.calls[0]["filename"] == "raport.docx"
+    # The converted PDF is written back into the source location.
+    converted_pdf = tmp_path / "general" / "pdfconvert_raport.pdf"
+    assert converted_pdf.is_file()
+    assert converted_pdf.read_bytes().startswith(b"%PDF")
+    # The PDF (vision) path ran on the converted bytes.
+    assert vision.calls
+    # The effective file key is the converted artifact.
+    assert results[0]["file_key"].endswith("pdfconvert_raport.pdf")
+    # Markdown + metadata are named after the converted PDF.
+    md = tmp_path / "general" / "pdfconvert_raport.md"
+    assert md.is_file()
+    assert "Converted PDF" in md.read_text(encoding="utf-8")
+    meta = json.loads((tmp_path / "general" / "pdfconvert_raport_metadata.json").read_text(encoding="utf-8"))
+    assert meta["title"] == "pdfconvert_raport.pdf"
+    assert meta["source"].endswith("pdfconvert_raport.pdf")
 
 
 def test_pdf_without_vision_factory_is_a_per_file_error(tmp_path: Path) -> None:

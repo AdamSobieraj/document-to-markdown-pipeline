@@ -31,8 +31,22 @@ chunking:
     - ".xsd"
     - ".pdf"
     - ".docx"
+    - ".odt"
     - ".xlsx"
     - ".json"
 
   # Maximum file size in megabytes
   max_file_size_mb: 100
+
+# ==============================================================================
+# 3 OFFICE → PDF CONVERSION (Gotenberg)
+# ==============================================================================
+# When enabled, .docx/.odt files are converted to PDF via Gotenberg (LibreOffice),
+# stored back into the source location with the `pdfconvert_` prefix, and then
+# processed through the standard PDF (vision) path. If GOTENBERG_BASE_URL is not
+# set, the pipeline falls back to the built-in office parsers (legacy behavior).
+conversion:
+  office_to_pdf: true
+  office_extensions:
+    - ".docx"
+    - ".odt"
