@@ -9,7 +9,7 @@ dependencies = [
     # listed here. The repo's rule is to justify every dependency, and each
     # unused one also widens the attack surface that the Trivy CI gate audits.
     "boto3>=1.42.49",
-    "boto3-stubs~=1.42.88",
+    "boto3-stubs>=1.42.88,<1.46.0",
     # Outbound HTTP to Gotenberg (office→PDF). Already present in the lockfile as
     # a transitive dep; promoted to a direct dep since adapters/http now imports it.
     "httpx>=0.28.1",
